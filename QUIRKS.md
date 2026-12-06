@@ -9,7 +9,13 @@ Severity: **high** means a remote peer or a local user can make chronyd do somet
 shouldn't (crash it, steer the clock, read or change what they shouldn't); **medium**
 means it's surprising and user-visible; **low** means it's cosmetic or hard to hit.
 
-None yet: the port starts with phase 1.
+## Configuration
+
+- **A reference id with a byte of 0x80 or more overwrites the bytes before it**
+  (low; `cmdparse.c`, `CPS_ParseRefid()`, used by `refclock ... refid` and `lock`).
+  C's `char` is signed, so such a byte is sign-extended before it's shifted into place,
+  and its set high bits are ORed over the earlier characters: `refid A\xff` gives
+  `ffff0000`, not `41ff0000`.
 
 ## Where the port differs
 

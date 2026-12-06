@@ -1,0 +1,35 @@
+//! chrony-rs: chrony 4.9's `chronyd` and `chronyc`, ported to Rust.
+//!
+//! The modules follow upstream's files of the same names (`conf` is `conf.c`, and so
+//! on); [`sys`] holds every call into C. The programs are in `src/bin/`.
+
+/// The program's entry point, as C's: `main()` is called by glibc directly, without
+/// the Rust runtime's start-up, which would set SIGPIPE to ignored (inherited by the
+/// processes chronyd runs, such as the mail program) and reopen closed standard
+/// descriptors on `/dev/null`; C does neither. Use with
+/// `#![cfg_attr(not(test), no_main)]`: `chrony::c_main!(main);`, where `main` takes
+/// [`sys::Args`] and returns the exit status.
+#[macro_export]
+macro_rules! c_main {
+    ($f:path) => {
+        #[cfg(not(test))]
+        #[unsafe(export_name = "main")]
+        extern "C" fn c_main(argc: core::ffi::c_int, argv: *mut *mut core::ffi::c_char) -> core::ffi::c_int {
+            $f($crate::sys::Args { argc, argv })
+        }
+    };
+}
+
+pub mod addressing;
+pub mod cconv;
+pub mod cmac;
+pub mod cmdparse;
+pub mod conf;
+pub mod hash;
+pub mod keys;
+pub mod logging;
+pub mod msg;
+pub mod nameserv;
+pub mod srcparams;
+pub mod sys;
+pub mod util;

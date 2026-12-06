@@ -1,0 +1,194 @@
+d2ts 1.5
+d2ts -1.25
+d2ts 1e30
+d2ts -1e30
+d2ts nan
+d2ts 0.9999999999
+d2ts -0.0000000001
+ts2d 5 999999999
+ts2d -5 3
+d2tv 2.0000005
+d2tv -0.0000005
+d2tv 1e25
+tv2d 3 500000
+normts 1 -5
+normts 1 3000000000
+normts -3 -3000000001
+diffts 10 5 3 999999999
+diffts 0 0 0 1
+diffts 0 1 0 0
+addd 1600000000 0 0.5
+addd 0 999999999 1e-9
+addd 0 0 -1e20
+addd 0 0 1e300
+avg 10 0 12 500
+avg -5 3 7 999999999
+adjust 100 0 90 0 1e-6 0.5
+adjust 100 0 200 5 -1e-3 -2
+ntp32 1.5
+ntp32 0
+ntp32 -1
+ntp32 1e10
+ntp32 nan
+ntp32 0.0000001
+ntp32 65535.99999
+ntp32d 0xffffffff
+ntp32d 0x10000
+ntp32d 1
+ts2ntp 1600000000 123456789
+ts2ntp 0 0
+ts2ntp 1600000000 123456789 0x0 0xff
+ts2ntp -1000000000 5
+ts2ntp 4000000000 999999999
+ts2ntp 1600000000 1000000000
+ntp2ts 0xe3000000 0x80000000 0xe2000000 0
+ntp2ts 0 0 0 0
+ntp2ts 1 1 1 1
+ntp2ts 0xffffffff 0xffffffff 0 0
+ntp2ts 0x7fffffff 0 0x80000000 0
+d2ntp 1.5
+d2ntp -0.25
+d2ntp 1e20
+d2ntp 4294967296.5
+sane 1600000000 0 1
+sane 1600000000 0 1e20
+sane 1 0 -1e12
+sane -100 0 0
+log2 -40
+log2 40
+log2 0
+log2 -100
+log2 100
+float 1.5
+float -0.000001
+float 1e30
+float 0
+float nan
+float 1e-30
+float -1e30
+float 0.1
+float 123456789.123
+floatd 0x7fffffff
+floatd 0x80000001
+floatd 0
+floatd 0xfe000000
+ip 1.2.3.4 123 24
+ip ::1 80 64
+ip 2001:db8::1:0:0:1 0 129
+ip 0.0.0.0 0 0
+ip ID#0000000005
+ip ID#x
+ip foo
+ip 1.2.3
+ip ::ffff:1.2.3.4 5 100
+ip fe80::1%eth0 1 1
+cmpip 1.2.3.4 1.2.3.5
+cmpip 1.2.3.5 1.2.3.4
+cmpip 1.2.3.4 1.2.3.5 255.255.255.0
+cmpip ::1 1.2.3.4
+cmpip ::1 ::2 ffff::
+cmpip ::1 ::1
+refid 0x47505300
+refid 0x41ff0a01
+refid 0
+refid 0x20202020
+timelog 0
+timelog 1700000000
+timelog -1
+hex2b 0a0B ff 2
+hex2b abc 10
+hex2b 0g 10
+hex2b 00112233445566778899 4
+hex2b  10
+b2h 0a0b 5
+b2h 0a0b 4
+b2h 0a0b 0
+b2h 0a0b -1
+b2h 00 3
+pathdir /a/b/c
+pathdir /a
+pathdir abc
+pathdir //x//y
+pathdir /
+pathdir
+split   a  b c d e
+split
+split one
+split a b c d
+normalize   a   b # c
+normalize # comment
+normalize  ; x
+normalize a	b	c  
+normalize %x
+normalize !x
+normalize a!b
+splitword foo   bar  baz
+splitword
+splitword single
+ntpsrc foo.example
+ntpsrc
+ntpsrc 1.2.3.4 port 1234 iburst burst offline
+ntpsrc x minpoll -7 maxpoll 24 polltarget 6 version 3 key 10 maxdelay 1e-3 maxdelayratio 2 maxdelaydevratio 5 maxdelayquant 0.2 mindelay 0.001 asymmetry 0.5 offset -1 minstratum 3 maxsources 5 minsamples 2 maxsamples 9 maxunreach 3 filter 4 presend 9 nts ntsport 1 maxntsretry 2 certset 7 copy xleave extfield F323 extfield 010A noselect prefer trust require auto_offline
+ntpsrc x minpoll 99
+ntpsrc x bogus
+ntpsrc x version 9
+ntpsrc x version 0
+ntpsrc x extfield 1234
+ntpsrc x maxdelayquant x
+ntpsrc x minpoll
+ntpsrc x port 70000
+ntpsrc x key 4294967296
+ntpsrc x filter -1
+ntpsrc x maxsources 0
+ntpsrc x minstratum 16
+ntpsrc x polltarget 0
+ntpsrc x ipv4 ipv6
+ntpsrc x ipv6
+ntpsrc x minpoll 5x
+ntpsrc x maxdelay 1e400
+allow
+allow all
+allow all 10
+allow 10
+allow 10.1
+allow 10.1.2.3/16
+allow 10.1.2/24
+allow 1.2.3.4 5
+allow ::1/64
+allow 300.0.0.1
+allow 1.2.3.4/40
+allow 10/8x
+allow ntp1.test
+allow ntp1.test/24
+allow nonexistent.invalid
+allow all ::/0
+local
+local stratum 3 orphan distance 2 activate 0.5 waitsynced 100 waitunsynced 300
+local stratum 16
+local foo
+local stratum
+local distance x
+key 1 MD5 HEX:ABCD
+key 1 secret
+key x MD5 y
+key 2 AES128 HEX:00 extra
+key
+key 4294967296 MD5 x
+prefid GPS
+prefid ABCDE
+prefid Ã¿Ã¿
+prefid
+prefid A B
+dns 1.2.3.4 4 0
+dns ::1 2 1
+dns ::1 2 2
+dns localhost 4 1
+dns localhost 4 2
+dns ntp1.test 4 0
+dns ntp1.test 1 0
+dns v6only.test 3 1
+dns nonexistent.invalid 2 0
+dns 1.2.3.4 0 0
+dns 1.2.3.4 99 0
+prefid Aÿ
+prefid €BC
