@@ -1,0 +1,158 @@
+
+now
+today
+tomorrow
+yesterday
+12:00
+12:00:30
+9am
+9 am
+12am
+12pm
+13pm
+0am
+9 a.m.
+9 p.m.
+10:30pm
+10:30:15 p.m.
+23:59:59
+24:00
+25:00
+12:00 +0100
+12:00:00 -0530
+12:00:00 +1234567
+12:00 -2147483648
+1/2
+1/2/3
+12/31/99
+12/31/69
+12/31/68
+2025/12/31
+1999/2/29
+2024-02-29
+2024-02-30
+2024-13-01
+17-JUN-1992
+17-jun-92
+jun 17
+june 17, 2025
+17 june
+17 june 2025
+sept 5
+sep 5
+Sept. 5
+tues
+tue
+thurs
+wednes
+monday
+monday, 12:00
+next monday
+last friday
+third tuesday
+twelfth sunday
+2 monday
+-3 friday
+1 year
+2 years ago
+-1 month
+3 weeks
+fortnight
+fortnights
+5 days ago
+1 hour 30 minutes
+90 mins
+45 sec
+45 secs
+45 seconds ago
+this hour
+next week
+1 year 2 months 3 days 4 hours 5 minutes 6 seconds ago
+gmt
+utc 12:00
+12:00 utc
+12:00 UTC
+12:00 bst
+12:00 edt
+12:00 est dst
+12:00 cet
+12:00 nzdt
+12:00 idle
+12:00 z
+12:00 a
+12:00 j
+12:00 y
+12:00 e.s.t.
+12:00 u.t.c
+12:00 utc gmt
+12:00 13:00
+1/2 3/4
+monday tuesday
+foo
+12:00 foo
+(comment) 12:00
+12:00 (nested (comment))
+12:00 (unterminated
+()
++
+-
++5
+- 5
+--5
+5-
+20251231
+20251231 1200
+1200
+1259
+930
+99
+100
+12345
+2147483647
+2147483648
+99999999999
+-99999999999
+12:00 2025/1/1 1999
+2025/1/1 12:00 1999
+2025/1/1 12:00 1 day 1999
+12:00 1/1 2026
+1/1 12:00 30
+,
+/
+:
+12:
+12::30
+12:30:
+1//2
+2025-1
+jan 1, 1970
+jan 1, 1969
+jan 1 1970 00:00 utc
+dec 31 1969 23:59:59 utc
+jan 1 1970 08:00 cct
+jan 1 2038 utc
+jan 19 2038 03:14:07 utc
+jan 1 9999
+jan 1 99999
+1 year ago ago
+ago
+dst
+monday dst
+abcdefghijklmnopqrstuvwxyzabc
+SEPTEMBER 5
+JaNuArY 5
+a.m.
+p.m.
+xyz.
+may.
+ma.
+tue.
+TUE
+12:00	utc
+12:00 	 
+	12:00
+12:00 Ã„
+12:00 ÿ utc
+12:00 ét
+Ã©
+12:00

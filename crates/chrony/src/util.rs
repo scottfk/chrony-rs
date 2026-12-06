@@ -37,6 +37,7 @@ pub struct NtpInt64 {
 pub type NtpInt32 = u32;
 
 /// `Timespec` of candm.h, in network order.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NetTimespec {
     pub tv_sec_high: u32,
@@ -584,6 +585,7 @@ pub fn timespec_host_to_network(src: &Timespec) -> NetTimespec {
 }
 
 /// `Integer64` of candm.h, in network order.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Integer64 {
     pub high: u32,

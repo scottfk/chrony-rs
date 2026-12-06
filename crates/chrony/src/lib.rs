@@ -21,15 +21,18 @@ macro_rules! c_main {
 }
 
 pub mod addressing;
+pub mod candm;
 pub mod cconv;
 pub mod cmac;
 pub mod cmdparse;
 pub mod conf;
+pub mod getdate;
 pub mod hash;
 pub mod keys;
 pub mod logging;
 pub mod msg;
 pub mod nameserv;
+pub mod pktlength;
 pub mod srcparams;
 pub mod sys;
 pub mod util;

@@ -71,6 +71,8 @@ const PROBE_OBJECTS: &[&str] = &[
     "keys.o",
     "hash_nettle.o",
     "cmac_nettle.o",
+    "pktlength.o",
+    "getdate.o",
 ];
 
 /// Build the C probe once (per test process) into target/difftest/.tools.

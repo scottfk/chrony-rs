@@ -32,10 +32,11 @@ network-facing C on hydra after the kernel, and the reason for this port.
 
 ## Status
 
-Phase 1 of 8 (groundwork) is in review (2026-12-06): the configuration parser, the keys
+Phase 1 of 8 (groundwork) is done (2026-12-06): the configuration parser, the keys
 file, logging and the support modules are ported, and `chronyd -p` (print the
 configuration) works. Nothing else of the daemon runs yet: other command lines exit
-with a message. The plan and its status live in the [roadmap](#roadmap) below, which is
+with a message. Phase 2 (cmdmon and `chronyc`) is in progress: the `candm.h` message
+layouts, `pktlength.c` and `getdate.c` are ported. The plan and its status live in the [roadmap](#roadmap) below, which is
 updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
@@ -99,15 +100,18 @@ Three tiers, each running the C reference and the port side by side:
 
 ## Roadmap
 
-1. **Groundwork** (*in review*): the workspace and the namespace test harness; the
+1. **Groundwork** (*done*, PR #2): the workspace and the namespace test harness; the
    config parser (every directive and its errors, `include`, `confdir`, `sourcedir` and
    its reloads), the keys file, logging, `util.c`, `cmdparse.c`, `nameserv.c` and the
    other support modules; `chronyd`'s command line and `-p`. Floating point: settled
    (see above). Tested with `chronyd -p` cases and a probe linked with the reference's
    own objects (`tests/tools/probe.c`), against its Rust twin.
-2. **cmdmon:** the `candm.h` request and reply formats in both directions: `chronyc`
-   complete, with its command parsing and `getdate.c` (against C `chronyd`), and C
-   `chronyc` against chrony-rs's cmdmon.
+2. **cmdmon** (*in progress*): the `candm.h` request and reply formats in both
+   directions: `chronyc` complete, with its command parsing and `getdate.c` (against C
+   `chronyd`), and C `chronyc` against chrony-rs's cmdmon. Done so far: the message
+   layouts (every size and offset checked against C's) and `pktlength.c`; `getdate.c`,
+   with bison's tables and skeleton carried over, checked on a corpus in six time
+   zones and 20,000 random token sequences.
 3. **NTP packets:** parsing, symmetric-key authentication (MAC lengths, `sechash`
    hashes), extension fields, interleaved mode, server mode, client logging and rate
    limiting.
