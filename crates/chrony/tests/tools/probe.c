@@ -14,6 +14,10 @@
  *       -d creates the directories, -a checks read-only access.
  *   probe keys FILE ID...
  *       load the keyfile and print what the KEY_ functions say about each id.
+ *   probe getdate NOW < LINES
+ *       get_date() of each line, relative to the time NOW.
+ *   probe layout
+ *       the size and offsets of candm.h's structs, and the lengths of pktlength.c.
  *   probe util < COMMANDS
  *       one function call per input line (see run_util()).
  *
@@ -25,13 +29,16 @@
 
 #include "addressing.h"
 #include "array.h"
+#include "candm.h"
 #include "cmdparse.h"
 #include "conf.h"
+#include "getdate.h"
 #include "keys.h"
 #include "logging.h"
 #include "memory.h"
 #include "nameserv.h"
 #include "ntp_sources.h"
+#include "pktlength.h"
 #include "refclock.h"
 #include "util.h"
 
@@ -696,6 +703,422 @@ probe_util(void)
   return 0;
 }
 
+/* ---- candm.h and pktlength.c ---- */
+
+static int
+probe_layout(void)
+{
+  CMD_Request req;
+  CMD_Reply rpy;
+  int i, v;
+
+  printf("IPAddr size %zu align %zu\n", sizeof (IPAddr), __alignof__ (IPAddr));
+  printf("REQ_Null size %zu\n", sizeof (REQ_Null));
+  printf("REQ_Null.EOR %zu\n", offsetof(REQ_Null, EOR));
+  printf("REQ_Online size %zu\n", sizeof (REQ_Online));
+  printf("REQ_Online.mask %zu\n", offsetof(REQ_Online, mask));
+  printf("REQ_Online.address %zu\n", offsetof(REQ_Online, address));
+  printf("REQ_Online.EOR %zu\n", offsetof(REQ_Online, EOR));
+  printf("REQ_Offline size %zu\n", sizeof (REQ_Offline));
+  printf("REQ_Offline.mask %zu\n", offsetof(REQ_Offline, mask));
+  printf("REQ_Offline.address %zu\n", offsetof(REQ_Offline, address));
+  printf("REQ_Offline.EOR %zu\n", offsetof(REQ_Offline, EOR));
+  printf("REQ_Burst size %zu\n", sizeof (REQ_Burst));
+  printf("REQ_Burst.mask %zu\n", offsetof(REQ_Burst, mask));
+  printf("REQ_Burst.address %zu\n", offsetof(REQ_Burst, address));
+  printf("REQ_Burst.n_good_samples %zu\n", offsetof(REQ_Burst, n_good_samples));
+  printf("REQ_Burst.n_total_samples %zu\n", offsetof(REQ_Burst, n_total_samples));
+  printf("REQ_Burst.EOR %zu\n", offsetof(REQ_Burst, EOR));
+  printf("REQ_Modify_Minpoll size %zu\n", sizeof (REQ_Modify_Minpoll));
+  printf("REQ_Modify_Minpoll.address %zu\n", offsetof(REQ_Modify_Minpoll, address));
+  printf("REQ_Modify_Minpoll.new_minpoll %zu\n", offsetof(REQ_Modify_Minpoll, new_minpoll));
+  printf("REQ_Modify_Minpoll.EOR %zu\n", offsetof(REQ_Modify_Minpoll, EOR));
+  printf("REQ_Modify_Maxpoll size %zu\n", sizeof (REQ_Modify_Maxpoll));
+  printf("REQ_Modify_Maxpoll.address %zu\n", offsetof(REQ_Modify_Maxpoll, address));
+  printf("REQ_Modify_Maxpoll.new_maxpoll %zu\n", offsetof(REQ_Modify_Maxpoll, new_maxpoll));
+  printf("REQ_Modify_Maxpoll.EOR %zu\n", offsetof(REQ_Modify_Maxpoll, EOR));
+  printf("REQ_Dump size %zu\n", sizeof (REQ_Dump));
+  printf("REQ_Dump.pad %zu\n", offsetof(REQ_Dump, pad));
+  printf("REQ_Dump.EOR %zu\n", offsetof(REQ_Dump, EOR));
+  printf("REQ_Modify_Maxdelay size %zu\n", sizeof (REQ_Modify_Maxdelay));
+  printf("REQ_Modify_Maxdelay.address %zu\n", offsetof(REQ_Modify_Maxdelay, address));
+  printf("REQ_Modify_Maxdelay.new_max_delay %zu\n", offsetof(REQ_Modify_Maxdelay, new_max_delay));
+  printf("REQ_Modify_Maxdelay.EOR %zu\n", offsetof(REQ_Modify_Maxdelay, EOR));
+  printf("REQ_Modify_Maxdelayratio size %zu\n", sizeof (REQ_Modify_Maxdelayratio));
+  printf("REQ_Modify_Maxdelayratio.address %zu\n", offsetof(REQ_Modify_Maxdelayratio, address));
+  printf("REQ_Modify_Maxdelayratio.new_max_delay_ratio %zu\n", offsetof(REQ_Modify_Maxdelayratio, new_max_delay_ratio));
+  printf("REQ_Modify_Maxdelayratio.EOR %zu\n", offsetof(REQ_Modify_Maxdelayratio, EOR));
+  printf("REQ_Modify_Maxdelaydevratio size %zu\n", sizeof (REQ_Modify_Maxdelaydevratio));
+  printf("REQ_Modify_Maxdelaydevratio.address %zu\n", offsetof(REQ_Modify_Maxdelaydevratio, address));
+  printf("REQ_Modify_Maxdelaydevratio.new_max_delay_dev_ratio %zu\n", offsetof(REQ_Modify_Maxdelaydevratio, new_max_delay_dev_ratio));
+  printf("REQ_Modify_Maxdelaydevratio.EOR %zu\n", offsetof(REQ_Modify_Maxdelaydevratio, EOR));
+  printf("REQ_Modify_Minstratum size %zu\n", sizeof (REQ_Modify_Minstratum));
+  printf("REQ_Modify_Minstratum.address %zu\n", offsetof(REQ_Modify_Minstratum, address));
+  printf("REQ_Modify_Minstratum.new_min_stratum %zu\n", offsetof(REQ_Modify_Minstratum, new_min_stratum));
+  printf("REQ_Modify_Minstratum.EOR %zu\n", offsetof(REQ_Modify_Minstratum, EOR));
+  printf("REQ_Modify_Polltarget size %zu\n", sizeof (REQ_Modify_Polltarget));
+  printf("REQ_Modify_Polltarget.address %zu\n", offsetof(REQ_Modify_Polltarget, address));
+  printf("REQ_Modify_Polltarget.new_poll_target %zu\n", offsetof(REQ_Modify_Polltarget, new_poll_target));
+  printf("REQ_Modify_Polltarget.EOR %zu\n", offsetof(REQ_Modify_Polltarget, EOR));
+  printf("REQ_Modify_Maxupdateskew size %zu\n", sizeof (REQ_Modify_Maxupdateskew));
+  printf("REQ_Modify_Maxupdateskew.new_max_update_skew %zu\n", offsetof(REQ_Modify_Maxupdateskew, new_max_update_skew));
+  printf("REQ_Modify_Maxupdateskew.EOR %zu\n", offsetof(REQ_Modify_Maxupdateskew, EOR));
+  printf("REQ_Modify_Makestep size %zu\n", sizeof (REQ_Modify_Makestep));
+  printf("REQ_Modify_Makestep.limit %zu\n", offsetof(REQ_Modify_Makestep, limit));
+  printf("REQ_Modify_Makestep.threshold %zu\n", offsetof(REQ_Modify_Makestep, threshold));
+  printf("REQ_Modify_Makestep.EOR %zu\n", offsetof(REQ_Modify_Makestep, EOR));
+  printf("REQ_Settime size %zu\n", sizeof (REQ_Settime));
+  printf("REQ_Settime.ts %zu\n", offsetof(REQ_Settime, ts));
+  printf("REQ_Settime.EOR %zu\n", offsetof(REQ_Settime, EOR));
+  printf("REQ_Local size %zu\n", sizeof (REQ_Local));
+  printf("REQ_Local.on_off %zu\n", offsetof(REQ_Local, on_off));
+  printf("REQ_Local.stratum %zu\n", offsetof(REQ_Local, stratum));
+  printf("REQ_Local.distance %zu\n", offsetof(REQ_Local, distance));
+  printf("REQ_Local.orphan %zu\n", offsetof(REQ_Local, orphan));
+  printf("REQ_Local.activate %zu\n", offsetof(REQ_Local, activate));
+  printf("REQ_Local.wait_synced %zu\n", offsetof(REQ_Local, wait_synced));
+  printf("REQ_Local.wait_unsynced %zu\n", offsetof(REQ_Local, wait_unsynced));
+  printf("REQ_Local.EOR %zu\n", offsetof(REQ_Local, EOR));
+  printf("REQ_Manual size %zu\n", sizeof (REQ_Manual));
+  printf("REQ_Manual.option %zu\n", offsetof(REQ_Manual, option));
+  printf("REQ_Manual.EOR %zu\n", offsetof(REQ_Manual, EOR));
+  printf("REQ_Source_Data size %zu\n", sizeof (REQ_Source_Data));
+  printf("REQ_Source_Data.index %zu\n", offsetof(REQ_Source_Data, index));
+  printf("REQ_Source_Data.EOR %zu\n", offsetof(REQ_Source_Data, EOR));
+  printf("REQ_Allow_Deny size %zu\n", sizeof (REQ_Allow_Deny));
+  printf("REQ_Allow_Deny.ip %zu\n", offsetof(REQ_Allow_Deny, ip));
+  printf("REQ_Allow_Deny.subnet_bits %zu\n", offsetof(REQ_Allow_Deny, subnet_bits));
+  printf("REQ_Allow_Deny.EOR %zu\n", offsetof(REQ_Allow_Deny, EOR));
+  printf("REQ_Ac_Check size %zu\n", sizeof (REQ_Ac_Check));
+  printf("REQ_Ac_Check.ip %zu\n", offsetof(REQ_Ac_Check, ip));
+  printf("REQ_Ac_Check.EOR %zu\n", offsetof(REQ_Ac_Check, EOR));
+  printf("REQ_NTP_Source size %zu\n", sizeof (REQ_NTP_Source));
+  printf("REQ_NTP_Source.type %zu\n", offsetof(REQ_NTP_Source, type));
+  printf("REQ_NTP_Source.name %zu\n", offsetof(REQ_NTP_Source, name));
+  printf("REQ_NTP_Source.port %zu\n", offsetof(REQ_NTP_Source, port));
+  printf("REQ_NTP_Source.minpoll %zu\n", offsetof(REQ_NTP_Source, minpoll));
+  printf("REQ_NTP_Source.maxpoll %zu\n", offsetof(REQ_NTP_Source, maxpoll));
+  printf("REQ_NTP_Source.presend_minpoll %zu\n", offsetof(REQ_NTP_Source, presend_minpoll));
+  printf("REQ_NTP_Source.min_stratum %zu\n", offsetof(REQ_NTP_Source, min_stratum));
+  printf("REQ_NTP_Source.poll_target %zu\n", offsetof(REQ_NTP_Source, poll_target));
+  printf("REQ_NTP_Source.version %zu\n", offsetof(REQ_NTP_Source, version));
+  printf("REQ_NTP_Source.max_sources %zu\n", offsetof(REQ_NTP_Source, max_sources));
+  printf("REQ_NTP_Source.min_samples %zu\n", offsetof(REQ_NTP_Source, min_samples));
+  printf("REQ_NTP_Source.max_samples %zu\n", offsetof(REQ_NTP_Source, max_samples));
+  printf("REQ_NTP_Source.max_unreach %zu\n", offsetof(REQ_NTP_Source, max_unreach));
+  printf("REQ_NTP_Source.filter_length %zu\n", offsetof(REQ_NTP_Source, filter_length));
+  printf("REQ_NTP_Source.authkey %zu\n", offsetof(REQ_NTP_Source, authkey));
+  printf("REQ_NTP_Source.nts_port %zu\n", offsetof(REQ_NTP_Source, nts_port));
+  printf("REQ_NTP_Source.cert_set %zu\n", offsetof(REQ_NTP_Source, cert_set));
+  printf("REQ_NTP_Source.max_nts_retry %zu\n", offsetof(REQ_NTP_Source, max_nts_retry));
+  printf("REQ_NTP_Source.max_delay %zu\n", offsetof(REQ_NTP_Source, max_delay));
+  printf("REQ_NTP_Source.max_delay_ratio %zu\n", offsetof(REQ_NTP_Source, max_delay_ratio));
+  printf("REQ_NTP_Source.max_delay_dev_ratio %zu\n", offsetof(REQ_NTP_Source, max_delay_dev_ratio));
+  printf("REQ_NTP_Source.max_delay_quant %zu\n", offsetof(REQ_NTP_Source, max_delay_quant));
+  printf("REQ_NTP_Source.min_delay %zu\n", offsetof(REQ_NTP_Source, min_delay));
+  printf("REQ_NTP_Source.asymmetry %zu\n", offsetof(REQ_NTP_Source, asymmetry));
+  printf("REQ_NTP_Source.offset %zu\n", offsetof(REQ_NTP_Source, offset));
+  printf("REQ_NTP_Source.flags %zu\n", offsetof(REQ_NTP_Source, flags));
+  printf("REQ_NTP_Source.reserved %zu\n", offsetof(REQ_NTP_Source, reserved));
+  printf("REQ_NTP_Source.EOR %zu\n", offsetof(REQ_NTP_Source, EOR));
+  printf("REQ_Del_Source size %zu\n", sizeof (REQ_Del_Source));
+  printf("REQ_Del_Source.ip_addr %zu\n", offsetof(REQ_Del_Source, ip_addr));
+  printf("REQ_Del_Source.EOR %zu\n", offsetof(REQ_Del_Source, EOR));
+  printf("REQ_Dfreq size %zu\n", sizeof (REQ_Dfreq));
+  printf("REQ_Dfreq.dfreq %zu\n", offsetof(REQ_Dfreq, dfreq));
+  printf("REQ_Dfreq.EOR %zu\n", offsetof(REQ_Dfreq, EOR));
+  printf("REQ_Doffset size %zu\n", sizeof (REQ_Doffset));
+  printf("REQ_Doffset.doffset %zu\n", offsetof(REQ_Doffset, doffset));
+  printf("REQ_Doffset.EOR %zu\n", offsetof(REQ_Doffset, EOR));
+  printf("REQ_Sourcestats size %zu\n", sizeof (REQ_Sourcestats));
+  printf("REQ_Sourcestats.index %zu\n", offsetof(REQ_Sourcestats, index));
+  printf("REQ_Sourcestats.EOR %zu\n", offsetof(REQ_Sourcestats, EOR));
+  printf("REQ_ClientAccessesByIndex size %zu\n", sizeof (REQ_ClientAccessesByIndex));
+  printf("REQ_ClientAccessesByIndex.first_index %zu\n", offsetof(REQ_ClientAccessesByIndex, first_index));
+  printf("REQ_ClientAccessesByIndex.n_clients %zu\n", offsetof(REQ_ClientAccessesByIndex, n_clients));
+  printf("REQ_ClientAccessesByIndex.min_hits %zu\n", offsetof(REQ_ClientAccessesByIndex, min_hits));
+  printf("REQ_ClientAccessesByIndex.reset %zu\n", offsetof(REQ_ClientAccessesByIndex, reset));
+  printf("REQ_ClientAccessesByIndex.EOR %zu\n", offsetof(REQ_ClientAccessesByIndex, EOR));
+  printf("REQ_ManualDelete size %zu\n", sizeof (REQ_ManualDelete));
+  printf("REQ_ManualDelete.index %zu\n", offsetof(REQ_ManualDelete, index));
+  printf("REQ_ManualDelete.EOR %zu\n", offsetof(REQ_ManualDelete, EOR));
+  printf("REQ_ReselectDistance size %zu\n", sizeof (REQ_ReselectDistance));
+  printf("REQ_ReselectDistance.distance %zu\n", offsetof(REQ_ReselectDistance, distance));
+  printf("REQ_ReselectDistance.EOR %zu\n", offsetof(REQ_ReselectDistance, EOR));
+  printf("REQ_SmoothTime size %zu\n", sizeof (REQ_SmoothTime));
+  printf("REQ_SmoothTime.option %zu\n", offsetof(REQ_SmoothTime, option));
+  printf("REQ_SmoothTime.EOR %zu\n", offsetof(REQ_SmoothTime, EOR));
+  printf("REQ_NTPData size %zu\n", sizeof (REQ_NTPData));
+  printf("REQ_NTPData.ip_addr %zu\n", offsetof(REQ_NTPData, ip_addr));
+  printf("REQ_NTPData.EOR %zu\n", offsetof(REQ_NTPData, EOR));
+  printf("REQ_NTPSourceName size %zu\n", sizeof (REQ_NTPSourceName));
+  printf("REQ_NTPSourceName.ip_addr %zu\n", offsetof(REQ_NTPSourceName, ip_addr));
+  printf("REQ_NTPSourceName.EOR %zu\n", offsetof(REQ_NTPSourceName, EOR));
+  printf("REQ_AuthData size %zu\n", sizeof (REQ_AuthData));
+  printf("REQ_AuthData.ip_addr %zu\n", offsetof(REQ_AuthData, ip_addr));
+  printf("REQ_AuthData.EOR %zu\n", offsetof(REQ_AuthData, EOR));
+  printf("REQ_SelectData size %zu\n", sizeof (REQ_SelectData));
+  printf("REQ_SelectData.index %zu\n", offsetof(REQ_SelectData, index));
+  printf("REQ_SelectData.EOR %zu\n", offsetof(REQ_SelectData, EOR));
+  printf("REQ_Modify_SelectOpts size %zu\n", sizeof (REQ_Modify_SelectOpts));
+  printf("REQ_Modify_SelectOpts.address %zu\n", offsetof(REQ_Modify_SelectOpts, address));
+  printf("REQ_Modify_SelectOpts.ref_id %zu\n", offsetof(REQ_Modify_SelectOpts, ref_id));
+  printf("REQ_Modify_SelectOpts.mask %zu\n", offsetof(REQ_Modify_SelectOpts, mask));
+  printf("REQ_Modify_SelectOpts.options %zu\n", offsetof(REQ_Modify_SelectOpts, options));
+  printf("REQ_Modify_SelectOpts.EOR %zu\n", offsetof(REQ_Modify_SelectOpts, EOR));
+  printf("REQ_Modify_Offset size %zu\n", sizeof (REQ_Modify_Offset));
+  printf("REQ_Modify_Offset.address %zu\n", offsetof(REQ_Modify_Offset, address));
+  printf("REQ_Modify_Offset.ref_id %zu\n", offsetof(REQ_Modify_Offset, ref_id));
+  printf("REQ_Modify_Offset.new_offset %zu\n", offsetof(REQ_Modify_Offset, new_offset));
+  printf("REQ_Modify_Offset.EOR %zu\n", offsetof(REQ_Modify_Offset, EOR));
+  printf("CMD_Request size %zu\n", sizeof (CMD_Request));
+  printf("CMD_Request.version %zu\n", offsetof(CMD_Request, version));
+  printf("CMD_Request.pkt_type %zu\n", offsetof(CMD_Request, pkt_type));
+  printf("CMD_Request.res1 %zu\n", offsetof(CMD_Request, res1));
+  printf("CMD_Request.res2 %zu\n", offsetof(CMD_Request, res2));
+  printf("CMD_Request.command %zu\n", offsetof(CMD_Request, command));
+  printf("CMD_Request.attempt %zu\n", offsetof(CMD_Request, attempt));
+  printf("CMD_Request.sequence %zu\n", offsetof(CMD_Request, sequence));
+  printf("CMD_Request.pad1 %zu\n", offsetof(CMD_Request, pad1));
+  printf("CMD_Request.pad2 %zu\n", offsetof(CMD_Request, pad2));
+  printf("CMD_Request.data %zu\n", offsetof(CMD_Request, data));
+  printf("CMD_Request.padding %zu\n", offsetof(CMD_Request, padding));
+  printf("RPY_Null size %zu\n", sizeof (RPY_Null));
+  printf("RPY_Null.EOR %zu\n", offsetof(RPY_Null, EOR));
+  printf("RPY_N_Sources size %zu\n", sizeof (RPY_N_Sources));
+  printf("RPY_N_Sources.n_sources %zu\n", offsetof(RPY_N_Sources, n_sources));
+  printf("RPY_N_Sources.EOR %zu\n", offsetof(RPY_N_Sources, EOR));
+  printf("RPY_Source_Data size %zu\n", sizeof (RPY_Source_Data));
+  printf("RPY_Source_Data.ip_addr %zu\n", offsetof(RPY_Source_Data, ip_addr));
+  printf("RPY_Source_Data.poll %zu\n", offsetof(RPY_Source_Data, poll));
+  printf("RPY_Source_Data.stratum %zu\n", offsetof(RPY_Source_Data, stratum));
+  printf("RPY_Source_Data.state %zu\n", offsetof(RPY_Source_Data, state));
+  printf("RPY_Source_Data.mode %zu\n", offsetof(RPY_Source_Data, mode));
+  printf("RPY_Source_Data.flags %zu\n", offsetof(RPY_Source_Data, flags));
+  printf("RPY_Source_Data.reachability %zu\n", offsetof(RPY_Source_Data, reachability));
+  printf("RPY_Source_Data.since_sample %zu\n", offsetof(RPY_Source_Data, since_sample));
+  printf("RPY_Source_Data.orig_latest_meas %zu\n", offsetof(RPY_Source_Data, orig_latest_meas));
+  printf("RPY_Source_Data.latest_meas %zu\n", offsetof(RPY_Source_Data, latest_meas));
+  printf("RPY_Source_Data.latest_meas_err %zu\n", offsetof(RPY_Source_Data, latest_meas_err));
+  printf("RPY_Source_Data.EOR %zu\n", offsetof(RPY_Source_Data, EOR));
+  printf("RPY_Tracking size %zu\n", sizeof (RPY_Tracking));
+  printf("RPY_Tracking.ref_id %zu\n", offsetof(RPY_Tracking, ref_id));
+  printf("RPY_Tracking.ip_addr %zu\n", offsetof(RPY_Tracking, ip_addr));
+  printf("RPY_Tracking.stratum %zu\n", offsetof(RPY_Tracking, stratum));
+  printf("RPY_Tracking.leap_status %zu\n", offsetof(RPY_Tracking, leap_status));
+  printf("RPY_Tracking.ref_time %zu\n", offsetof(RPY_Tracking, ref_time));
+  printf("RPY_Tracking.current_correction %zu\n", offsetof(RPY_Tracking, current_correction));
+  printf("RPY_Tracking.last_offset %zu\n", offsetof(RPY_Tracking, last_offset));
+  printf("RPY_Tracking.rms_offset %zu\n", offsetof(RPY_Tracking, rms_offset));
+  printf("RPY_Tracking.freq_ppm %zu\n", offsetof(RPY_Tracking, freq_ppm));
+  printf("RPY_Tracking.resid_freq_ppm %zu\n", offsetof(RPY_Tracking, resid_freq_ppm));
+  printf("RPY_Tracking.skew_ppm %zu\n", offsetof(RPY_Tracking, skew_ppm));
+  printf("RPY_Tracking.root_delay %zu\n", offsetof(RPY_Tracking, root_delay));
+  printf("RPY_Tracking.root_dispersion %zu\n", offsetof(RPY_Tracking, root_dispersion));
+  printf("RPY_Tracking.last_update_interval %zu\n", offsetof(RPY_Tracking, last_update_interval));
+  printf("RPY_Tracking.EOR %zu\n", offsetof(RPY_Tracking, EOR));
+  printf("RPY_Sourcestats size %zu\n", sizeof (RPY_Sourcestats));
+  printf("RPY_Sourcestats.ref_id %zu\n", offsetof(RPY_Sourcestats, ref_id));
+  printf("RPY_Sourcestats.ip_addr %zu\n", offsetof(RPY_Sourcestats, ip_addr));
+  printf("RPY_Sourcestats.n_samples %zu\n", offsetof(RPY_Sourcestats, n_samples));
+  printf("RPY_Sourcestats.n_runs %zu\n", offsetof(RPY_Sourcestats, n_runs));
+  printf("RPY_Sourcestats.span_seconds %zu\n", offsetof(RPY_Sourcestats, span_seconds));
+  printf("RPY_Sourcestats.sd %zu\n", offsetof(RPY_Sourcestats, sd));
+  printf("RPY_Sourcestats.resid_freq_ppm %zu\n", offsetof(RPY_Sourcestats, resid_freq_ppm));
+  printf("RPY_Sourcestats.skew_ppm %zu\n", offsetof(RPY_Sourcestats, skew_ppm));
+  printf("RPY_Sourcestats.est_offset %zu\n", offsetof(RPY_Sourcestats, est_offset));
+  printf("RPY_Sourcestats.est_offset_err %zu\n", offsetof(RPY_Sourcestats, est_offset_err));
+  printf("RPY_Sourcestats.EOR %zu\n", offsetof(RPY_Sourcestats, EOR));
+  printf("RPY_Rtc size %zu\n", sizeof (RPY_Rtc));
+  printf("RPY_Rtc.ref_time %zu\n", offsetof(RPY_Rtc, ref_time));
+  printf("RPY_Rtc.n_samples %zu\n", offsetof(RPY_Rtc, n_samples));
+  printf("RPY_Rtc.n_runs %zu\n", offsetof(RPY_Rtc, n_runs));
+  printf("RPY_Rtc.span_seconds %zu\n", offsetof(RPY_Rtc, span_seconds));
+  printf("RPY_Rtc.rtc_seconds_fast %zu\n", offsetof(RPY_Rtc, rtc_seconds_fast));
+  printf("RPY_Rtc.rtc_gain_rate_ppm %zu\n", offsetof(RPY_Rtc, rtc_gain_rate_ppm));
+  printf("RPY_Rtc.EOR %zu\n", offsetof(RPY_Rtc, EOR));
+  printf("RPY_ManualTimestamp size %zu\n", sizeof (RPY_ManualTimestamp));
+  printf("RPY_ManualTimestamp.offset %zu\n", offsetof(RPY_ManualTimestamp, offset));
+  printf("RPY_ManualTimestamp.dfreq_ppm %zu\n", offsetof(RPY_ManualTimestamp, dfreq_ppm));
+  printf("RPY_ManualTimestamp.new_afreq_ppm %zu\n", offsetof(RPY_ManualTimestamp, new_afreq_ppm));
+  printf("RPY_ManualTimestamp.EOR %zu\n", offsetof(RPY_ManualTimestamp, EOR));
+  printf("RPY_ClientAccesses_Client size %zu\n", sizeof (RPY_ClientAccesses_Client));
+  printf("RPY_ClientAccesses_Client.ip %zu\n", offsetof(RPY_ClientAccesses_Client, ip));
+  printf("RPY_ClientAccesses_Client.ntp_hits %zu\n", offsetof(RPY_ClientAccesses_Client, ntp_hits));
+  printf("RPY_ClientAccesses_Client.nke_hits %zu\n", offsetof(RPY_ClientAccesses_Client, nke_hits));
+  printf("RPY_ClientAccesses_Client.cmd_hits %zu\n", offsetof(RPY_ClientAccesses_Client, cmd_hits));
+  printf("RPY_ClientAccesses_Client.ntp_drops %zu\n", offsetof(RPY_ClientAccesses_Client, ntp_drops));
+  printf("RPY_ClientAccesses_Client.nke_drops %zu\n", offsetof(RPY_ClientAccesses_Client, nke_drops));
+  printf("RPY_ClientAccesses_Client.cmd_drops %zu\n", offsetof(RPY_ClientAccesses_Client, cmd_drops));
+  printf("RPY_ClientAccesses_Client.ntp_interval %zu\n", offsetof(RPY_ClientAccesses_Client, ntp_interval));
+  printf("RPY_ClientAccesses_Client.nke_interval %zu\n", offsetof(RPY_ClientAccesses_Client, nke_interval));
+  printf("RPY_ClientAccesses_Client.cmd_interval %zu\n", offsetof(RPY_ClientAccesses_Client, cmd_interval));
+  printf("RPY_ClientAccesses_Client.ntp_timeout_interval %zu\n", offsetof(RPY_ClientAccesses_Client, ntp_timeout_interval));
+  printf("RPY_ClientAccesses_Client.last_ntp_hit_ago %zu\n", offsetof(RPY_ClientAccesses_Client, last_ntp_hit_ago));
+  printf("RPY_ClientAccesses_Client.last_nke_hit_ago %zu\n", offsetof(RPY_ClientAccesses_Client, last_nke_hit_ago));
+  printf("RPY_ClientAccesses_Client.last_cmd_hit_ago %zu\n", offsetof(RPY_ClientAccesses_Client, last_cmd_hit_ago));
+  printf("RPY_ClientAccessesByIndex size %zu\n", sizeof (RPY_ClientAccessesByIndex));
+  printf("RPY_ClientAccessesByIndex.n_indices %zu\n", offsetof(RPY_ClientAccessesByIndex, n_indices));
+  printf("RPY_ClientAccessesByIndex.next_index %zu\n", offsetof(RPY_ClientAccessesByIndex, next_index));
+  printf("RPY_ClientAccessesByIndex.n_clients %zu\n", offsetof(RPY_ClientAccessesByIndex, n_clients));
+  printf("RPY_ClientAccessesByIndex.clients %zu\n", offsetof(RPY_ClientAccessesByIndex, clients));
+  printf("RPY_ClientAccessesByIndex.EOR %zu\n", offsetof(RPY_ClientAccessesByIndex, EOR));
+  printf("RPY_ServerStats size %zu\n", sizeof (RPY_ServerStats));
+  printf("RPY_ServerStats.ntp_hits %zu\n", offsetof(RPY_ServerStats, ntp_hits));
+  printf("RPY_ServerStats.nke_hits %zu\n", offsetof(RPY_ServerStats, nke_hits));
+  printf("RPY_ServerStats.cmd_hits %zu\n", offsetof(RPY_ServerStats, cmd_hits));
+  printf("RPY_ServerStats.ntp_drops %zu\n", offsetof(RPY_ServerStats, ntp_drops));
+  printf("RPY_ServerStats.nke_drops %zu\n", offsetof(RPY_ServerStats, nke_drops));
+  printf("RPY_ServerStats.cmd_drops %zu\n", offsetof(RPY_ServerStats, cmd_drops));
+  printf("RPY_ServerStats.log_drops %zu\n", offsetof(RPY_ServerStats, log_drops));
+  printf("RPY_ServerStats.ntp_auth_hits %zu\n", offsetof(RPY_ServerStats, ntp_auth_hits));
+  printf("RPY_ServerStats.ntp_interleaved_hits %zu\n", offsetof(RPY_ServerStats, ntp_interleaved_hits));
+  printf("RPY_ServerStats.ntp_timestamps %zu\n", offsetof(RPY_ServerStats, ntp_timestamps));
+  printf("RPY_ServerStats.ntp_span_seconds %zu\n", offsetof(RPY_ServerStats, ntp_span_seconds));
+  printf("RPY_ServerStats.ntp_daemon_rx_timestamps %zu\n", offsetof(RPY_ServerStats, ntp_daemon_rx_timestamps));
+  printf("RPY_ServerStats.ntp_daemon_tx_timestamps %zu\n", offsetof(RPY_ServerStats, ntp_daemon_tx_timestamps));
+  printf("RPY_ServerStats.ntp_kernel_rx_timestamps %zu\n", offsetof(RPY_ServerStats, ntp_kernel_rx_timestamps));
+  printf("RPY_ServerStats.ntp_kernel_tx_timestamps %zu\n", offsetof(RPY_ServerStats, ntp_kernel_tx_timestamps));
+  printf("RPY_ServerStats.ntp_hw_rx_timestamps %zu\n", offsetof(RPY_ServerStats, ntp_hw_rx_timestamps));
+  printf("RPY_ServerStats.ntp_hw_tx_timestamps %zu\n", offsetof(RPY_ServerStats, ntp_hw_tx_timestamps));
+  printf("RPY_ServerStats.reserved %zu\n", offsetof(RPY_ServerStats, reserved));
+  printf("RPY_ServerStats.EOR %zu\n", offsetof(RPY_ServerStats, EOR));
+  printf("RPY_ManualListSample size %zu\n", sizeof (RPY_ManualListSample));
+  printf("RPY_ManualListSample.when %zu\n", offsetof(RPY_ManualListSample, when));
+  printf("RPY_ManualListSample.slewed_offset %zu\n", offsetof(RPY_ManualListSample, slewed_offset));
+  printf("RPY_ManualListSample.orig_offset %zu\n", offsetof(RPY_ManualListSample, orig_offset));
+  printf("RPY_ManualListSample.residual %zu\n", offsetof(RPY_ManualListSample, residual));
+  printf("RPY_ManualList size %zu\n", sizeof (RPY_ManualList));
+  printf("RPY_ManualList.n_samples %zu\n", offsetof(RPY_ManualList, n_samples));
+  printf("RPY_ManualList.samples %zu\n", offsetof(RPY_ManualList, samples));
+  printf("RPY_ManualList.EOR %zu\n", offsetof(RPY_ManualList, EOR));
+  printf("RPY_Activity size %zu\n", sizeof (RPY_Activity));
+  printf("RPY_Activity.online %zu\n", offsetof(RPY_Activity, online));
+  printf("RPY_Activity.offline %zu\n", offsetof(RPY_Activity, offline));
+  printf("RPY_Activity.burst_online %zu\n", offsetof(RPY_Activity, burst_online));
+  printf("RPY_Activity.burst_offline %zu\n", offsetof(RPY_Activity, burst_offline));
+  printf("RPY_Activity.unresolved %zu\n", offsetof(RPY_Activity, unresolved));
+  printf("RPY_Activity.EOR %zu\n", offsetof(RPY_Activity, EOR));
+  printf("RPY_Smoothing size %zu\n", sizeof (RPY_Smoothing));
+  printf("RPY_Smoothing.flags %zu\n", offsetof(RPY_Smoothing, flags));
+  printf("RPY_Smoothing.offset %zu\n", offsetof(RPY_Smoothing, offset));
+  printf("RPY_Smoothing.freq_ppm %zu\n", offsetof(RPY_Smoothing, freq_ppm));
+  printf("RPY_Smoothing.wander_ppm %zu\n", offsetof(RPY_Smoothing, wander_ppm));
+  printf("RPY_Smoothing.last_update_ago %zu\n", offsetof(RPY_Smoothing, last_update_ago));
+  printf("RPY_Smoothing.remaining_time %zu\n", offsetof(RPY_Smoothing, remaining_time));
+  printf("RPY_Smoothing.EOR %zu\n", offsetof(RPY_Smoothing, EOR));
+  printf("RPY_NTPData size %zu\n", sizeof (RPY_NTPData));
+  printf("RPY_NTPData.remote_addr %zu\n", offsetof(RPY_NTPData, remote_addr));
+  printf("RPY_NTPData.local_addr %zu\n", offsetof(RPY_NTPData, local_addr));
+  printf("RPY_NTPData.remote_port %zu\n", offsetof(RPY_NTPData, remote_port));
+  printf("RPY_NTPData.leap %zu\n", offsetof(RPY_NTPData, leap));
+  printf("RPY_NTPData.version %zu\n", offsetof(RPY_NTPData, version));
+  printf("RPY_NTPData.mode %zu\n", offsetof(RPY_NTPData, mode));
+  printf("RPY_NTPData.stratum %zu\n", offsetof(RPY_NTPData, stratum));
+  printf("RPY_NTPData.poll %zu\n", offsetof(RPY_NTPData, poll));
+  printf("RPY_NTPData.precision %zu\n", offsetof(RPY_NTPData, precision));
+  printf("RPY_NTPData.root_delay %zu\n", offsetof(RPY_NTPData, root_delay));
+  printf("RPY_NTPData.root_dispersion %zu\n", offsetof(RPY_NTPData, root_dispersion));
+  printf("RPY_NTPData.ref_id %zu\n", offsetof(RPY_NTPData, ref_id));
+  printf("RPY_NTPData.ref_time %zu\n", offsetof(RPY_NTPData, ref_time));
+  printf("RPY_NTPData.offset %zu\n", offsetof(RPY_NTPData, offset));
+  printf("RPY_NTPData.peer_delay %zu\n", offsetof(RPY_NTPData, peer_delay));
+  printf("RPY_NTPData.peer_dispersion %zu\n", offsetof(RPY_NTPData, peer_dispersion));
+  printf("RPY_NTPData.response_time %zu\n", offsetof(RPY_NTPData, response_time));
+  printf("RPY_NTPData.jitter_asymmetry %zu\n", offsetof(RPY_NTPData, jitter_asymmetry));
+  printf("RPY_NTPData.flags %zu\n", offsetof(RPY_NTPData, flags));
+  printf("RPY_NTPData.tx_tss_char %zu\n", offsetof(RPY_NTPData, tx_tss_char));
+  printf("RPY_NTPData.rx_tss_char %zu\n", offsetof(RPY_NTPData, rx_tss_char));
+  printf("RPY_NTPData.total_tx_count %zu\n", offsetof(RPY_NTPData, total_tx_count));
+  printf("RPY_NTPData.total_rx_count %zu\n", offsetof(RPY_NTPData, total_rx_count));
+  printf("RPY_NTPData.total_valid_count %zu\n", offsetof(RPY_NTPData, total_valid_count));
+  printf("RPY_NTPData.total_good_count %zu\n", offsetof(RPY_NTPData, total_good_count));
+  printf("RPY_NTPData.total_kernel_tx_ts %zu\n", offsetof(RPY_NTPData, total_kernel_tx_ts));
+  printf("RPY_NTPData.total_kernel_rx_ts %zu\n", offsetof(RPY_NTPData, total_kernel_rx_ts));
+  printf("RPY_NTPData.total_hw_tx_ts %zu\n", offsetof(RPY_NTPData, total_hw_tx_ts));
+  printf("RPY_NTPData.total_hw_rx_ts %zu\n", offsetof(RPY_NTPData, total_hw_rx_ts));
+  printf("RPY_NTPData.reserved %zu\n", offsetof(RPY_NTPData, reserved));
+  printf("RPY_NTPData.EOR %zu\n", offsetof(RPY_NTPData, EOR));
+  printf("RPY_NTPSourceName size %zu\n", sizeof (RPY_NTPSourceName));
+  printf("RPY_NTPSourceName.name %zu\n", offsetof(RPY_NTPSourceName, name));
+  printf("RPY_NTPSourceName.EOR %zu\n", offsetof(RPY_NTPSourceName, EOR));
+  printf("RPY_AuthData size %zu\n", sizeof (RPY_AuthData));
+  printf("RPY_AuthData.mode %zu\n", offsetof(RPY_AuthData, mode));
+  printf("RPY_AuthData.key_type %zu\n", offsetof(RPY_AuthData, key_type));
+  printf("RPY_AuthData.key_id %zu\n", offsetof(RPY_AuthData, key_id));
+  printf("RPY_AuthData.key_length %zu\n", offsetof(RPY_AuthData, key_length));
+  printf("RPY_AuthData.ke_attempts %zu\n", offsetof(RPY_AuthData, ke_attempts));
+  printf("RPY_AuthData.last_ke_ago %zu\n", offsetof(RPY_AuthData, last_ke_ago));
+  printf("RPY_AuthData.cookies %zu\n", offsetof(RPY_AuthData, cookies));
+  printf("RPY_AuthData.cookie_length %zu\n", offsetof(RPY_AuthData, cookie_length));
+  printf("RPY_AuthData.nak %zu\n", offsetof(RPY_AuthData, nak));
+  printf("RPY_AuthData.pad %zu\n", offsetof(RPY_AuthData, pad));
+  printf("RPY_AuthData.EOR %zu\n", offsetof(RPY_AuthData, EOR));
+  printf("RPY_SelectData size %zu\n", sizeof (RPY_SelectData));
+  printf("RPY_SelectData.ref_id %zu\n", offsetof(RPY_SelectData, ref_id));
+  printf("RPY_SelectData.ip_addr %zu\n", offsetof(RPY_SelectData, ip_addr));
+  printf("RPY_SelectData.state_char %zu\n", offsetof(RPY_SelectData, state_char));
+  printf("RPY_SelectData.authentication %zu\n", offsetof(RPY_SelectData, authentication));
+  printf("RPY_SelectData.leap %zu\n", offsetof(RPY_SelectData, leap));
+  printf("RPY_SelectData.pad %zu\n", offsetof(RPY_SelectData, pad));
+  printf("RPY_SelectData.conf_options %zu\n", offsetof(RPY_SelectData, conf_options));
+  printf("RPY_SelectData.eff_options %zu\n", offsetof(RPY_SelectData, eff_options));
+  printf("RPY_SelectData.last_sample_ago %zu\n", offsetof(RPY_SelectData, last_sample_ago));
+  printf("RPY_SelectData.score %zu\n", offsetof(RPY_SelectData, score));
+  printf("RPY_SelectData.lo_limit %zu\n", offsetof(RPY_SelectData, lo_limit));
+  printf("RPY_SelectData.hi_limit %zu\n", offsetof(RPY_SelectData, hi_limit));
+  printf("RPY_SelectData.EOR %zu\n", offsetof(RPY_SelectData, EOR));
+  printf("CMD_Reply size %zu\n", sizeof (CMD_Reply));
+  printf("CMD_Reply.version %zu\n", offsetof(CMD_Reply, version));
+  printf("CMD_Reply.pkt_type %zu\n", offsetof(CMD_Reply, pkt_type));
+  printf("CMD_Reply.res1 %zu\n", offsetof(CMD_Reply, res1));
+  printf("CMD_Reply.res2 %zu\n", offsetof(CMD_Reply, res2));
+  printf("CMD_Reply.command %zu\n", offsetof(CMD_Reply, command));
+  printf("CMD_Reply.reply %zu\n", offsetof(CMD_Reply, reply));
+  printf("CMD_Reply.status %zu\n", offsetof(CMD_Reply, status));
+  printf("CMD_Reply.pad1 %zu\n", offsetof(CMD_Reply, pad1));
+  printf("CMD_Reply.pad2 %zu\n", offsetof(CMD_Reply, pad2));
+  printf("CMD_Reply.pad3 %zu\n", offsetof(CMD_Reply, pad3));
+  printf("CMD_Reply.sequence %zu\n", offsetof(CMD_Reply, sequence));
+  printf("CMD_Reply.pad4 %zu\n", offsetof(CMD_Reply, pad4));
+  printf("CMD_Reply.pad5 %zu\n", offsetof(CMD_Reply, pad5));
+  printf("CMD_Reply.data %zu\n", offsetof(CMD_Reply, data));
+
+  memset(&req, 0, sizeof (req));
+  memset(&rpy, 0, sizeof (rpy));
+  for (v = 4; v <= 6; v++) {
+    for (i = 0; i <= N_REQUEST_TYPES + 1; i++) {
+      req.version = v;
+      req.command = htons(i);
+      printf("command %d v%d %d %d\n", i, v, PKL_CommandLength(&req), PKL_CommandPaddingLength(&req));
+    }
+  }
+  for (i = 0; i <= N_REPLY_TYPES + 1; i++) {
+    rpy.reply = htons(i);
+    printf("reply %d %d\n", i, PKL_ReplyLength(&rpy));
+  }
+  return 0;
+}
+
+/* ---- getdate.c ---- */
+
+static int
+probe_getdate(const char *now_arg)
+{
+  char line[1024];
+  time_t now = atol(now_arg), t;
+  size_t n;
+
+  while (fgets(line, sizeof (line), stdin)) {
+    n = strlen(line);
+    if (n > 0 && line[n - 1] == '\n')
+      line[n - 1] = '\0';
+    t = get_date(line, &now);
+    printf("%ld\n", (long)t);
+  }
+  return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -707,6 +1130,10 @@ main(int argc, char **argv)
     return probe_keys(argc - 2, argv + 2);
   if (argc >= 2 && !strcmp(argv[1], "util"))
     return probe_util();
+  if (argc >= 3 && !strcmp(argv[1], "getdate"))
+    return probe_getdate(argv[2]);
+  if (argc >= 2 && !strcmp(argv[1], "layout"))
+    return probe_layout();
 
   fprintf(stderr, "usage: probe conf|keys|util ...\n");
   return 2;

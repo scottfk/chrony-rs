@@ -49,6 +49,8 @@ struct LogFile {
 
 #[derive(Debug)]
 struct State {
+    /// chronyc's own `LOG_Message()` (in `client.c`) instead of this module's.
+    client: bool,
     min_severity: Severity,
     contexts: u32,
     initialised: bool,
@@ -61,6 +63,7 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State {
+        client: false,
         min_severity: Severity::Info,
         contexts: 0,
         initialised: false,
@@ -74,6 +77,13 @@ thread_local! {
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// Use chronyc's `LOG_Message()`, which `client.c` defines in place of this module's:
+/// the message and a newline on stderr, for severities from `LOGS_INFO` up. (A fatal
+/// message then exits, as the `LOG_FATAL()` macro does.)
+pub fn use_client_log() {
+    with(|s| s.client = true);
 }
 
 /// `LOG_Initialise()`.
@@ -121,6 +131,15 @@ fn log_message(fatal: bool, severity: Severity, message: &[u8]) {
 /// `LOG_Message()` (the `LOG()` macro): `message` is the formatted text, cut as C's
 /// 2048-byte buffer cuts it. A fatal message exits.
 pub fn message(severity: Severity, message: Vec<u8>) {
+    if with(|s| s.client) {
+        if severity >= with(|s| s.min_severity) {
+            File::stderr().write(&crate::msg!(message, "\n"));
+        }
+        if severity == Severity::Fatal {
+            sys::exit(1);
+        }
+        return;
+    }
     let (initialised, system_log, file_log, min) = with(|s| (s.initialised, s.system_log, s.file_log, s.min_severity));
     assert!(initialised);
 

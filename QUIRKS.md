@@ -17,6 +17,21 @@ means it's surprising and user-visible; **low** means it's cosmetic or hard to h
   and its set high bits are ORed over the earlier characters: `refid A\xff` gives
   `ffff0000`, not `41ff0000`.
 
+## chronyc
+
+- **In a `settime` date, a byte of 0x80 or more ends the date** (low; `getdate.y`,
+  `yylex()`). A character that isn't a digit, letter, space or `(` is returned as the
+  token, as a signed `char`, so such a byte comes out negative, and the parser takes any
+  token at or below zero as the end of the input: `settime 12:00 \xff utc` sets 12:00
+  in the local time zone, ignoring the `utc`.
+
+- **A numeric time zone of -2147483648 is off by 96 minutes** (low; `getdate.y`, the
+  `time` rules with a `tSNUMBER` zone). The zone in minutes is `-$4 % 100 + (-$4 / 100)
+  * 60` for a negative `$4`. The file is built with `-fwrapv`, under which `-$4` is
+  INT_MIN again, but GCC at `-O3` folds `(-$4) / 100` into `-($4 / 100)`; the two agree
+  except for INT_MIN, where the folded form gives 1288490112 minutes rather than
+  1288490208. The port computes what the reference binary does.
+
 ## Where the port differs
 
 - **No fused multiply-add.** Hydra's C chronyd is built with `-O3 -march=native`, and GCC

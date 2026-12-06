@@ -37,6 +37,7 @@ pub struct NtpInt64 {
 pub type NtpInt32 = u32;
 
 /// `Timespec` of candm.h, in network order.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NetTimespec {
     pub tv_sec_high: u32,
@@ -584,6 +585,7 @@ pub fn timespec_host_to_network(src: &Timespec) -> NetTimespec {
 }
 
 /// `Integer64` of candm.h, in network order.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Integer64 {
     pub high: u32,
@@ -1139,4 +1141,49 @@ pub fn split_string(s: &[u8], max_saved_words: usize) -> (Vec<Vec<u8>>, usize) {
 /// `UTI_IsMemoryEqual()` (Nettle's `memeql_sec`).
 pub fn is_memory_equal(a: &[u8], b: &[u8], len: usize) -> bool {
     sys::nettle::memeql_sec(&a[..len], &b[..len])
+}
+
+/// `UTI_SetQuitSignalsHandler()`: `handler` for SIGINT, SIGTERM, SIGQUIT and SIGHUP,
+/// and for SIGPIPE too unless `ignore_sigpipe`, which ignores it.
+pub fn set_quit_signals_handler(handler: extern "C" fn(libc::c_int), ignore_sigpipe: bool) {
+    // SAFETY: a zeroed sigaction is valid; the calls get valid pointers.
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handler as usize;
+        sa.sa_flags = libc::SA_RESTART;
+        if libc::sigemptyset(&mut sa.sa_mask) < 0 {
+            crate::log_fatal!("sigemptyset() failed");
+        }
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGQUIT, libc::SIGHUP] {
+            if libc::sigaction(sig, &sa, std::ptr::null_mut()) < 0 {
+                crate::log_fatal!("sigaction(", sig, ") failed");
+            }
+        }
+        if ignore_sigpipe {
+            sa.sa_sigaction = libc::SIG_IGN;
+        }
+        if libc::sigaction(libc::SIGPIPE, &sa, std::ptr::null_mut()) < 0 {
+            crate::log_fatal!("sigaction(", libc::SIGPIPE, ") failed");
+        }
+    }
+}
+
+/// `UTI_DropRoot()`.
+pub fn drop_root(uid: libc::uid_t, gid: libc::gid_t) {
+    // SAFETY: plain syscalls.
+    unsafe {
+        // Drop supplementary groups
+        if libc::setgroups(0, std::ptr::null()) != 0 {
+            crate::log_fatal!("setgroups() failed : ", crate::sys::strerror(crate::sys::errno()));
+        }
+        // Set effective, saved and real group ID
+        if libc::setgid(gid) != 0 {
+            crate::log_fatal!("setgid(", gid, ") failed : ", crate::sys::strerror(crate::sys::errno()));
+        }
+        // Set effective, saved and real user ID
+        if libc::setuid(uid) != 0 {
+            crate::log_fatal!("setuid(", uid, ") failed : ", crate::sys::strerror(crate::sys::errno()));
+        }
+    }
+    crate::debug_log!("Dropped root privileges: UID ", uid, " GID ", gid);
 }
