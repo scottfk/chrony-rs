@@ -5,10 +5,11 @@
 use chrony::addressing::{IPADDR_INET6, IpAddr, IpSockAddr};
 use chrony::cmdparse::{self, Status};
 use chrony::conf::{self, Consumers, RefclockParameters};
+use chrony::quantiles::Quantiles;
 use chrony::srcparams::SourceParameters;
 use chrony::sys::{self, File};
 use chrony::util::{self, NtpInt64, Timespec, Timeval};
-use chrony::{keys, logging, msg, nameserv};
+use chrony::{keys, logging, msg, nameserv, regress};
 use std::io::BufRead;
 use std::os::unix::ffi::OsStringExt;
 
@@ -1334,6 +1335,126 @@ fn probe_layout() -> i32 {
     0
 }
 
+/// probe.c's xorshift generator.
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// A double in [0, 1).
+    fn double(&mut self) -> f64 {
+        (self.next() >> 11) as f64 * (1.0 / 9007199254740992.0)
+    }
+}
+
+/// probe.c's make_data().
+fn make_data(r: &mut XorShift, x: &mut [f64], y: &mut [f64], w: &mut [f64], n: usize) {
+    let b0 = (r.double() - 0.5) * 1.0e-3;
+    let b1 = 1.0 + (r.double() - 0.5) * 1.0e-4;
+    let noise = if r.double() < 0.2 { 0.0 } else { 1.0e-6 * r.double() };
+    let step = if r.double() < 0.1 { 0.0 } else { 1.0 + 16.0 * r.double() };
+    let shape = r.next() % 4;
+
+    for i in 0..n {
+        x[i] = -(i as f64) * step + if shape == 1 { r.double() * 0.5 } else { 0.0 };
+        y[i] = b0 + b1 * x[i] + (r.double() - 0.5) * noise;
+        if shape == 2 && r.double() < 0.2 {
+            y[i] += (r.double() - 0.5) * 1.0e-3;
+        }
+        if shape == 3 {
+            y[i] += 1.0e-7 * (i % 5) as f64;
+        }
+        w[i] = if shape == 0 { 1.0 } else { 0.5 + r.double() };
+    }
+}
+
+fn probe_regress(seed: &[u8], count: &[u8]) -> i32 {
+    let parse = |s: &[u8]| std::str::from_utf8(s).ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let mut r = XorShift(parse(seed) | 1);
+    let count = parse(count) as i32;
+    let (mut x, mut y, mut w) = ([0.0f64; 128], [0.0f64; 128], [0.0f64; 128]);
+
+    for round in 0..count {
+        let n = 2 + (r.next() % 63) as usize;
+        let m = if r.next() % 2 != 0 { 0 } else { (r.next() % 64) as usize };
+        let min_samples = (r.next() % 10) as usize;
+        make_data(&mut r, &mut x, &mut y, &mut w, n + m);
+        out(msg!("round ", round, " n=", n, " m=", m, " min=", min_samples, "\n"));
+
+        if n >= 3 {
+            let wr = regress::weighted_regression(&x[m..], &y[m..], &w[m..], n);
+            out(msg!("  wr ", g(wr.b0), " ", g(wr.b1), " ", g(wr.s2), " ", g(wr.sb0), " ", g(wr.sb1), "\n"));
+        }
+
+        match regress::find_best_regression(&x, &y, &w, n, m, min_samples) {
+            Some(br) => {
+                let rg = br.regression;
+                out(msg!(
+                    "  br ",
+                    g(rg.b0),
+                    " ",
+                    g(rg.b1),
+                    " ",
+                    g(rg.s2),
+                    " ",
+                    g(rg.sb0),
+                    " ",
+                    g(rg.sb1),
+                    " ",
+                    br.new_start,
+                    " ",
+                    br.n_runs,
+                    " ",
+                    br.dof,
+                    "\n"
+                ))
+            }
+            None => out(msg!("  br none\n")),
+        }
+
+        match regress::find_best_robust_regression(&x[m..], &y[m..], n, 1.0e-10) {
+            Some(rr) => out(msg!("  rr ", g(rr.b0), " ", g(rr.b1), " ", rr.n_runs, " ", rr.best_start, "\n")),
+            None => out(msg!("  rr none\n")),
+        }
+
+        out(msg!("  med ", g(regress::find_median_of(&y[m..m + n])), "\n"));
+
+        match regress::multiple_regress(&x[m..], &w[m..], &y[m..], n) {
+            Some(b2) => out(msg!("  mr ", g(b2), "\n")),
+            None => out(msg!("  mr none\n")),
+        }
+
+        out(msg!(
+            "  t ",
+            g(regress::get_t_coef(1 + round % 45)),
+            " chi2 ",
+            g(regress::get_chi2_coef(1 + round % 70)),
+            "\n"
+        ));
+    }
+
+    let mut qnt = Quantiles::new(1, 2, 10, 7, 1000, 1.0e-9);
+    sys::srandom(r.next() as u32);
+    for round in 0..count * 4 {
+        qnt.accumulate(1.0e-6 * r.double() + if r.double() < 0.05 { 1.0e-3 } else { 0.0 });
+        if round % 16 == 0 || round < 20 {
+            out(msg!("qnt ", round, " ", g(qnt.quantile(qnt.min_k())), " ", g(qnt.quantile(qnt.max_k())), "\n"));
+        }
+    }
+    qnt.reset();
+    for i in 0..30 {
+        qnt.accumulate(r.double());
+        out(msg!("qnt reset ", i, " ", g(qnt.quantile(2)), "\n"));
+    }
+
+    0
+}
+
 fn main() {
     let args: Vec<Vec<u8>> = std::env::args_os().map(|a| a.into_vec()).collect();
     logging::initialise();
@@ -1348,6 +1469,8 @@ fn main() {
         probe_getdate(&args[2])
     } else if args.len() >= 2 && args[1] == b"layout" {
         probe_layout()
+    } else if args.len() >= 4 && args[1] == b"regress" {
+        probe_regress(&args[2], &args[3])
     } else {
         File::stderr().write(b"usage: probe conf|keys|util ...\n");
         2

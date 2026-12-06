@@ -20,8 +20,13 @@
  *       the size and offsets of candm.h's structs, and the lengths of pktlength.c.
  *   probe util < COMMANDS
  *       one function call per input line (see run_util()).
+ *   probe regress SEED COUNT
+ *       COUNT rounds of regress.c's functions and a quantiles.c instance on data
+ *       made by a xorshift generator seeded with SEED.
  *
  * Doubles are printed with %.17g, so equal output means equal bits.
+ *
+ * 20261207 - Added the regress probe (regress.c, quantiles.c) - Claude - scottfk
  */
 
 #include "config.h"
@@ -39,7 +44,9 @@
 #include "nameserv.h"
 #include "ntp_sources.h"
 #include "pktlength.h"
+#include "quantiles.h"
 #include "refclock.h"
+#include "regress.h"
 #include "util.h"
 
 /* ---- stubs for the modules conf.c hands its results to ---- */
@@ -1119,6 +1126,109 @@ probe_getdate(const char *now_arg)
   return 0;
 }
 
+/* ---- regress.c, quantiles.c ---- */
+
+static uint64_t xs_state;
+
+static uint64_t
+xs_next(void)
+{
+  xs_state ^= xs_state << 13;
+  xs_state ^= xs_state >> 7;
+  xs_state ^= xs_state << 17;
+  return xs_state;
+}
+
+/* A double in [0, 1) */
+static double
+xs_double(void)
+{
+  return (double)(xs_next() >> 11) * (1.0 / 9007199254740992.0);
+}
+
+/* Fill x, y and w with a line, noise and outliers of one of a few shapes */
+static void
+make_data(double *x, double *y, double *w, int n)
+{
+  double b0 = (xs_double() - 0.5) * 1.0e-3, b1 = 1.0 + (xs_double() - 0.5) * 1.0e-4;
+  double noise = xs_double() < 0.2 ? 0.0 : 1.0e-6 * xs_double();
+  double step = xs_double() < 0.1 ? 0.0 : 1.0 + 16.0 * xs_double();
+  int shape = xs_next() % 4, i;
+
+  for (i = 0; i < n; i++) {
+    x[i] = -i * step + (shape == 1 ? xs_double() * 0.5 : 0.0);
+    y[i] = b0 + b1 * x[i] + (xs_double() - 0.5) * noise;
+    if (shape == 2 && xs_double() < 0.2)
+      y[i] += (xs_double() - 0.5) * 1.0e-3;
+    if (shape == 3)
+      y[i] += 1.0e-7 * (i % 5);
+    w[i] = shape == 0 ? 1.0 : 0.5 + xs_double();
+  }
+}
+
+static int
+probe_regress(const char *seed, const char *count)
+{
+  double x[128], y[128], w[128], b0, b1, s2, sb0, sb1, b2;
+  int round, n, m, min_samples, new_start, n_runs, dof, best_start, r, i;
+  QNT_Instance qnt;
+
+  xs_state = strtoull(seed, NULL, 10) | 1;
+
+  for (round = 0; round < atoi(count); round++) {
+    n = 2 + xs_next() % 63;
+    m = xs_next() % 2 ? 0 : xs_next() % 64;
+    min_samples = xs_next() % 10;
+    make_data(x, y, w, n + m);
+    printf("round %d n=%d m=%d min=%d\n", round, n, m, min_samples);
+
+    if (n >= 3) {
+      RGR_WeightedRegression(x + m, y + m, w + m, n, &b0, &b1, &s2, &sb0, &sb1);
+      printf("  wr %.17g %.17g %.17g %.17g %.17g\n", b0, b1, s2, sb0, sb1);
+    }
+
+    r = RGR_FindBestRegression(x + m, y + m, w + m, n, m, min_samples,
+                               &b0, &b1, &s2, &sb0, &sb1, &new_start, &n_runs, &dof);
+    if (r)
+      printf("  br %.17g %.17g %.17g %.17g %.17g %d %d %d\n",
+             b0, b1, s2, sb0, sb1, new_start, n_runs, dof);
+    else
+      printf("  br none\n");
+
+    r = RGR_FindBestRobustRegression(x + m, y + m, n, 1.0e-10, &b0, &b1, &n_runs, &best_start);
+    if (r)
+      printf("  rr %.17g %.17g %d %d\n", b0, b1, n_runs, best_start);
+    else
+      printf("  rr none\n");
+
+    printf("  med %.17g\n", RGR_FindMedian(y + m, n));
+
+    if (RGR_MultipleRegress(x + m, w + m, y + m, n, &b2))
+      printf("  mr %.17g\n", b2);
+    else
+      printf("  mr none\n");
+
+    printf("  t %.17g chi2 %.17g\n", RGR_GetTCoef(1 + round % 45), RGR_GetChi2Coef(1 + round % 70));
+  }
+
+  qnt = QNT_CreateInstance(1, 2, 10, 7, 1000, 1.0e-9);
+  srandom(xs_next());
+  for (round = 0; round < atoi(count) * 4; round++) {
+    QNT_Accumulate(qnt, 1.0e-6 * xs_double() + (xs_double() < 0.05 ? 1.0e-3 : 0.0));
+    if (round % 16 == 0 || round < 20)
+      printf("qnt %d %.17g %.17g\n", round, QNT_GetQuantile(qnt, QNT_GetMinK(qnt)),
+             QNT_GetQuantile(qnt, QNT_GetMaxK(qnt)));
+  }
+  QNT_Reset(qnt);
+  for (i = 0; i < 30; i++) {
+    QNT_Accumulate(qnt, xs_double());
+    printf("qnt reset %d %.17g\n", i, QNT_GetQuantile(qnt, 2));
+  }
+  QNT_DestroyInstance(qnt);
+
+  return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1134,6 +1244,8 @@ main(int argc, char **argv)
     return probe_getdate(argv[2]);
   if (argc >= 2 && !strcmp(argv[1], "layout"))
     return probe_layout();
+  if (argc >= 4 && !strcmp(argv[1], "regress"))
+    return probe_regress(argv[2], argv[3]);
 
   fprintf(stderr, "usage: probe conf|keys|util ...\n");
   return 2;

@@ -141,3 +141,14 @@ fn getdate_fuzz() {
     // A good share of them must parse, or the fuzz isn't reaching the actions.
     assert!(o.stdout.lines().filter(|l| *l != "-1").count() > 2000);
 }
+
+/// regress.c's regressions and medians and a quantiles.c instance on generated data
+/// (lines, noise, outliers, repeated x values, extra samples for the runs test).
+#[test]
+fn regress_and_quantiles() {
+    let cases: Vec<Case> = ["1", "7", "42", "1000003", "18446744073709551557"]
+        .iter()
+        .map(|seed| Case::new(&format!("regress_{seed}"), Prog::Probe).args(["regress", seed, "400"]))
+        .collect();
+    compare_all(&cases);
+}

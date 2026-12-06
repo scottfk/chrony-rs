@@ -79,6 +79,8 @@ const PROBE_OBJECTS: &[&str] = &[
     "cmac_nettle.o",
     "pktlength.o",
     "getdate.o",
+    "regress.o",
+    "quantiles.o",
 ];
 
 /// Build the C probe once (per test process) into target/difftest/.tools.

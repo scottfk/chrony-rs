@@ -1180,3 +1180,22 @@ pub fn localtime_strftime(t: i64, fmt: &[u8], size: usize) -> Option<Vec<u8>> {
     buf.truncate(n);
     Some(buf)
 }
+
+unsafe extern "C" {
+    #[link_name = "random"]
+    fn c_random() -> libc::c_long;
+    #[link_name = "srandom"]
+    fn c_srandom(seed: libc::c_uint);
+}
+
+/// glibc's `random()`, whose state the C code shares between its users.
+pub fn random() -> i64 {
+    // SAFETY: random() takes no arguments.
+    unsafe { c_random() as i64 }
+}
+
+/// glibc's `srandom()`.
+pub fn srandom(seed: u32) {
+    // SAFETY: srandom() takes no pointers.
+    unsafe { c_srandom(seed) }
+}

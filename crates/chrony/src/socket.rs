@@ -246,7 +246,8 @@ fn get_reusable_socket(type_: c_int, spec: Option<&IpSockAddr>) -> c_int {
             }
         }
 
-        if spec.ip_addr.family == IPADDR_INET6 && get_int_option(sock_fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY) != Some(1)
+        if spec.ip_addr.family == IPADDR_INET6
+            && get_int_option(sock_fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY) != Some(1)
         {
             log!(Warn, "Reusable IPv6 socket missing IPV6_V6ONLY option");
         }
@@ -416,8 +417,9 @@ fn bind_device(sock_fd: c_int, iface: &[u8]) -> bool {
     let c = sys::cstring(iface);
     let len = c.as_bytes_with_nul().len();
     // SAFETY: c is valid for len bytes.
-    if unsafe { libc::setsockopt(sock_fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, c.as_ptr().cast(), len as socklen_t) }
-        < 0
+    if unsafe {
+        libc::setsockopt(sock_fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, c.as_ptr().cast(), len as socklen_t)
+    } < 0
     {
         debug_log!("Could not bind socket to ", iface, " : ", sys::strerror(sys::errno()));
         return false;
@@ -483,7 +485,12 @@ fn connect_ip_address(sock_fd: c_int, addr: &IpSockAddr) -> bool {
     if unsafe { libc::connect(sock_fd, (&saddr as *const libc::sockaddr_storage).cast(), saddr_len) } < 0
         && sys::errno() != libc::EINPROGRESS
     {
-        debug_log!("Could not connect socket to ", util::ip_sock_addr_to_string(addr), " : ", sys::strerror(sys::errno()));
+        debug_log!(
+            "Could not connect socket to ",
+            util::ip_sock_addr_to_string(addr),
+            " : ",
+            sys::strerror(sys::errno())
+        );
         return false;
     }
 
@@ -843,7 +850,8 @@ fn process_header(msg: &msghdr, msg_length: u32, flags: i32) -> Option<Message> 
             let ts3: [libc::timespec; 3] = unsafe { cmsg_read(cmsg) };
             message.timestamp.kernel = Timespec { tv_sec: ts3[0].tv_sec, tv_nsec: ts3[0].tv_nsec };
             message.timestamp.hw = Timespec { tv_sec: ts3[2].tv_sec, tv_nsec: ts3[2].tv_nsec };
-        } else if (match_cmsg(c, libc::SOL_IP, libc::IP_RECVERR, 0) || match_cmsg(c, libc::SOL_IPV6, libc::IPV6_RECVERR, 0))
+        } else if (match_cmsg(c, libc::SOL_IP, libc::IP_RECVERR, 0)
+            || match_cmsg(c, libc::SOL_IPV6, libc::IPV6_RECVERR, 0))
             && c.cmsg_len >= cmsg_len(size_of::<SockExtendedErr>())
         {
             // SAFETY: match_cmsg() checked the data length.
@@ -996,9 +1004,13 @@ fn send_message(sock_fd: c_int, message: &Message, flags: i32) -> bool {
 
     if message.addr_type == AddressType::Ip {
         if message.local_ip.family == IPADDR_INET4 {
-            let Some(d) =
-                add_control_message(&mut cmsg_buf.0, &mut controllen, libc::IPPROTO_IP, libc::IP_PKTINFO, size_of::<libc::in_pktinfo>())
-            else {
+            let Some(d) = add_control_message(
+                &mut cmsg_buf.0,
+                &mut controllen,
+                libc::IPPROTO_IP,
+                libc::IP_PKTINFO,
+                size_of::<libc::in_pktinfo>(),
+            ) else {
                 return false;
             };
             // SAFETY: an in_pktinfo of zeros.
@@ -1034,16 +1046,21 @@ fn send_message(sock_fd: c_int, message: &Message, flags: i32) -> bool {
 
     if message.timestamp.tx_flags != 0 {
         // Set timestamping flags for this message
-        let Some(d) =
-            add_control_message(&mut cmsg_buf.0, &mut controllen, libc::SOL_SOCKET, libc::SO_TIMESTAMPING, size_of::<c_int>())
-        else {
+        let Some(d) = add_control_message(
+            &mut cmsg_buf.0,
+            &mut controllen,
+            libc::SOL_SOCKET,
+            libc::SO_TIMESTAMPING,
+            size_of::<c_int>(),
+        ) else {
             return false;
         };
         d.copy_from_slice(&message.timestamp.tx_flags.to_ne_bytes());
     }
 
     if message.timestamp.tx_id != 0 {
-        let Some(d) = add_control_message(&mut cmsg_buf.0, &mut controllen, libc::SOL_SOCKET, SCM_TS_OPT_ID, size_of::<u32>())
+        let Some(d) =
+            add_control_message(&mut cmsg_buf.0, &mut controllen, libc::SOL_SOCKET, SCM_TS_OPT_ID, size_of::<u32>())
         else {
             return false;
         };
@@ -1051,8 +1068,13 @@ fn send_message(sock_fd: c_int, message: &Message, flags: i32) -> bool {
     }
 
     if flags & SCK_FLAG_MSG_DESCRIPTOR != 0 {
-        let Some(d) = add_control_message(&mut cmsg_buf.0, &mut controllen, libc::SOL_SOCKET, libc::SCM_RIGHTS, size_of::<c_int>())
-        else {
+        let Some(d) = add_control_message(
+            &mut cmsg_buf.0,
+            &mut controllen,
+            libc::SOL_SOCKET,
+            libc::SCM_RIGHTS,
+            size_of::<c_int>(),
+        ) else {
             return false;
         };
         d.copy_from_slice(&message.descriptor.to_ne_bytes());
@@ -1243,8 +1265,9 @@ pub fn close_reusable_sockets() {
 /// `SCK_SetIntOption()`.
 pub fn set_int_option(sock_fd: c_int, level: c_int, name: c_int, value: c_int) -> bool {
     // SAFETY: the option value is an int that outlives the call.
-    if unsafe { libc::setsockopt(sock_fd, level, name, (&value as *const c_int).cast(), size_of::<c_int>() as socklen_t) }
-        < 0
+    if unsafe {
+        libc::setsockopt(sock_fd, level, name, (&value as *const c_int).cast(), size_of::<c_int>() as socklen_t)
+    } < 0
     {
         debug_log!(
             "setsockopt() failed fd=",
@@ -1268,7 +1291,16 @@ pub fn get_int_option(sock_fd: c_int, level: c_int, name: c_int) -> Option<c_int
     match getsockopt_int(sock_fd, level, name) {
         Some((v, _)) => Some(v),
         None => {
-            debug_log!("getsockopt() failed fd=", sock_fd, " level=", level, " name=", name, " : ", sys::strerror(sys::errno()));
+            debug_log!(
+                "getsockopt() failed fd=",
+                sock_fd,
+                " level=",
+                level,
+                " name=",
+                name,
+                " : ",
+                sys::strerror(sys::errno())
+            );
             None
         }
     }
@@ -1370,7 +1402,9 @@ pub fn remove_socket(sock_fd: c_int) -> bool {
 
     // SAFETY: reading the family, common to all members.
     let family = unsafe { saddr.sa.sa_family } as c_int;
-    if saddr_len as usize > SOCKADDR_ALL_SIZE || saddr_len as usize <= size_of::<libc::sa_family_t>() || family != libc::AF_UNIX
+    if saddr_len as usize > SOCKADDR_ALL_SIZE
+        || saddr_len as usize <= size_of::<libc::sa_family_t>()
+        || family != libc::AF_UNIX
     {
         return false;
     }
