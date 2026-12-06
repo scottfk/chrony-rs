@@ -1,0 +1,129 @@
+# chrony-rs
+
+A drop-in port/reimplementation, in Rust, of [chrony](https://chrony-project.org/)'s NTP
+daemon `chronyd` and its control program `chronyc`. Currently just something fun for me
+to tinker with in Claude, and the follow-on to [fuse-rs](https://github.com/scottfk/fuse-rs),
+[shadow-rs](https://github.com/scottfk/shadow-rs) and the ports before them.
+
+`chronyd` runs as root at boot, then drops to the `ntp` user while keeping the
+capabilities it needs to set the clock and bind port 123. It parses packets from the
+internet (NTP replies from pool servers, NTS-KE over TLS, and, when serving, requests
+from anyone), and its numbers steer the system clock. That makes it the largest piece of
+network-facing C on hydra after the kernel, and the reason for this port.
+
+## Goals
+
+- **Drop-in compatible with chrony 4.9** (Gentoo's `net-misc/chrony`), as built for
+  hydra: the same command lines, `chrony.conf` directives and error messages, keys file,
+  drift, RTC and log file formats, the same NTP and NTS packets on the wire, the same
+  cmdmon protocol (so C `chronyc` works with Rust `chronyd` and the other way around),
+  the same `chronyc` output, the same syslog text and exit statuses, and the same clock
+  steering through `adjtimex`. Upstream quirks are reproduced on purpose and listed in
+  QUIRKS.md. Improvements come later, as deliberate changes.
+- **The same arithmetic as the C source.** Floating point is ported operation for
+  operation, so given the same inputs chrony-rs computes bit-identical offsets,
+  frequencies and statistics (see [Floating point](#floating-point)).
+- **Linux only.**
+- **Small and boring:** `libc` as the only outside crate dependency, no async (chronyd's
+  own `sched.c` select loop is ported as it is), and `unsafe` confined to `sys` modules.
+  The C libraries chrony already links stay, through FFI: GnuTLS (NTS-KE), Nettle
+  (AES-SIV-CMAC, AES-GCM-SIV and the `sechash` key hashes), libcap, libseccomp, and
+  libedit for `chronyc`.
+
+## Status
+
+Just started (2026-12-06): this PR has the project docs and the reference build. The plan
+and its status live in the [roadmap](#roadmap) below, which is updated as each step
+lands.
+
+The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
+Gentoo patches (pool vendor zone, systemd unit) and the `/etc/chrony/chrony.conf` path
+sed. It's built as `net-misc/chrony-4.9` builds it for hydra's USE="caps cmdmon nettle
+nts phc readline refclock rtc seccomp sechash -debug -libtomcrypt -nss -pps -samba"
+([tools/build-reference.sh](tools/build-reference.sh)), with hydra's CFLAGS plus
+`-ffp-contract=off`. Without that flag the build's code is the same size as the installed
+`chronyd` and `chronyc`, with exactly the same libraries and imported symbols.
+
+### Floating point
+
+Hydra's CFLAGS include `-march=native`, so GCC turns many `a*b+c` expressions into fused
+multiply-add instructions (124 in `chronyd`), which round once instead of twice. Rust
+never does this. With a fixed random seed, chrony's simulation scenarios are
+deterministic run to run, and 9 of the 73 produce different logs with and without FMA:
+the last-bit differences feed back through the regression and the clock loop.
+
+Decision (2026-12-06): chrony-rs follows the C source's arithmetic, with no FMA, and the
+tests use a reference built with `-ffp-contract=off`. Matching GCC's fusions with
+`f64::mul_add` would tie the port to one compiler version's inlining and `-march`. The
+difference from hydra's C build is recorded in QUIRKS.md. `EXTRA_CFLAGS=
+tools/build-reference.sh DIR` builds the same code as hydra's binary, for comparisons.
+libm calls (`exp`, `log`, `sqrt` and the rest) go to the same glibc libm in both.
+
+## Layout
+
+Upstream's code in scope is about 33,000 lines (64 objects; non-blank, non-comment
+lines): everything the build above compiles into `chronyd` and `chronyc`. The plan is
+one workspace, with a library crate holding the modules both programs share and the
+daemon's modules:
+
+| Path | What |
+|---|---|
+| `crates/chrony/src/bin/chronyd.rs` | `main.c` |
+| `crates/chrony/src/bin/chronyc.rs` | `client.c`, `getdate.c` |
+| `crates/chrony/src/` | one module per upstream file (`conf`, `ntp_core`, `sources`, `regress`...) |
+| `crates/chrony/src/sys/` | every call into C: `adjtimex`, sockets and timestamping, the RTC and PHC ioctls, libcap, libseccomp, GnuTLS, Nettle, libedit |
+| `crates/chrony/tests/` | differential tests and the harness |
+| `contrib/gentoo/` | packaging |
+| `tools/` | the reference and clknetsim builds |
+
+## Testing
+
+Three tiers, each running the C reference and the port side by side:
+
+- **Simulation** with [clknetsim](https://github.com/mlichvar/clknetsim) (pinned in
+  `tools/CLKNETSIM_COMMIT`), an LD_PRELOAD library that simulates clocks and a network,
+  so a whole NTP network runs deterministically in a fraction of a second. chrony's 73
+  `test/simulation` scenarios run with both `chronyd`s and the same seeds, and their
+  logs, statistics and `chronyc` output are compared byte for byte, along with new
+  scenarios.
+- **Namespaces on the host:** a private user, network and mount namespace with fake NTP
+  and NTS-KE servers and clients that send scripted and hostile packets, for parsing,
+  authentication, rate limiting, cmdmon over the Unix socket and UDP, config and keys
+  files, and `chronyc` against both daemons. The output, exit status, syslog, files
+  written and packets sent are compared. chrony's `test/system` scripts run here too,
+  where they don't need real root.
+- **Root on a test VM:** steering the real clock, the RTC, the privilege drop to `ntp`
+  with capabilities, and the seccomp filter levels.
+
+## Roadmap
+
+1. **Groundwork:** the workspace and harnesses (clknetsim runner, namespace sandbox);
+   the config parser (every directive and its errors, `include`, `confdir`,
+   `sourcedir`), the keys file, logging, `util.c`, `array.c` and the other support
+   modules; `chronyc`'s argument and command parsing (`cmdparse.c`, `getdate.c`).
+   Floating point: settled (see above).
+2. **cmdmon:** the `candm.h` request and reply formats in both directions: `chronyc`
+   complete (against C `chronyd`), and C `chronyc` against chrony-rs's cmdmon.
+3. **NTP packets:** parsing, symmetric-key authentication (MAC lengths, `sechash`
+   hashes), extension fields, interleaved mode, server mode, client logging and rate
+   limiting.
+4. **Sources:** sample filtering, regression, source statistics, selection and
+   combining, source states; the clknetsim scenarios start to pass.
+5. **Clock:** the `sys_linux`/`adjtimex` discipline, steps, `makestep`, leap seconds,
+   smoothing, temperature compensation, `rtcsync` and the RTC driver, drift file,
+   statistics logs.
+6. **Refclocks and hardware timestamping:** SHM, SOCK, PHC and RTC refclocks (PPS is off
+   in hydra's build), `hwtimestamp`.
+7. **NTS, privileges and hostile input:** NTS-KE client and server over GnuTLS,
+   cookies, AEAD; privops, the drop to `ntp` with capabilities, seccomp filter levels;
+   hostile input across the packet, cmdmon and NTS-KE paths.
+8. **Packaging:** a Gentoo ebuild that installs the two Rust programs over C's, a
+   rehearsal on the test VM, then hydra (where `chronyd` runs as `-u ntp -F 2`).
+
+Not planned: other operating systems' `sys_*.c`, `ntp_signd` (Samba, off in hydra's
+build), the NSS and libtomcrypt hash back ends, and the PPS refclock (hydra's build has
+only its empty stub, which is ported).
+
+## License
+
+GPL-2.0-only, as chrony (see [LICENSE](LICENSE), upstream's `COPYING`).
