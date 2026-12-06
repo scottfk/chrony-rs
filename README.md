@@ -35,7 +35,8 @@ network-facing C on hydra after the kernel, and the reason for this port.
 Phase 1 of 8 (groundwork) is done (2026-12-06): the configuration parser, the keys
 file, logging and the support modules are ported, and `chronyd -p` (print the
 configuration) works. Nothing else of the daemon runs yet: other command lines exit
-with a message. Phase 3 (a stratum-1 server) is in progress. Phase 2 (`chronyc`) is
+with a message. Phase 3 (a stratum-1 server) is in progress: the simulation runner is
+done, and the daemon's frame is next. Phase 2 (`chronyc`) is
 done (2026-12-06): `chronyc` is complete, every
 command and report, and checked against C's `chronyc` through a scripted stand-in for
 the daemon's command socket. The plan and its status live in the [roadmap](#roadmap)
@@ -54,7 +55,7 @@ nts phc readline refclock rtc seccomp sechash -debug -libtomcrypt -nss -pps -sam
 Hydra's CFLAGS include `-march=native`, so GCC turns many `a*b+c` expressions into fused
 multiply-add instructions (124 in `chronyd`), which round once instead of twice. Rust
 never does this. With a fixed random seed, chrony's simulation scenarios are
-deterministic run to run, and 9 of the 73 produce different logs with and without FMA:
+deterministic run to run, and 9 of the 70 produce different logs with and without FMA:
 the last-bit differences feed back through the regression and the clock loop.
 
 Decision (2026-12-06): chrony-rs follows the C source's arithmetic, with no FMA, and the
@@ -87,10 +88,12 @@ Three tiers, each running the C reference and the port side by side:
 
 - **Simulation** with [clknetsim](https://github.com/mlichvar/clknetsim) (pinned in
   `tools/CLKNETSIM_COMMIT`), an LD_PRELOAD library that simulates clocks and a network,
-  so a whole NTP network runs deterministically in a fraction of a second. chrony's 73
-  `test/simulation` scenarios run with both `chronyd`s and the same seeds, and their
-  logs, statistics and `chronyc` output are compared byte for byte, along with new
-  scenarios.
+  so a whole NTP network runs deterministically in a fraction of a second. chrony's 70
+  `test/simulation` scenarios run unchanged with the same seeds, once with C's
+  `chronyd` and once with Rust's in some of the nodes, and their logs, statistics,
+  `chronyc` output and every node's packets are compared byte for byte
+  (`tests/diff_sim.rs`); two C runs agree in all of them but the two that skip in
+  hydra's build (139-nts needs gnutls's `certtool`, 152-maxtxbuffers a debug build).
 - **Namespaces on the host:** a private user, network and mount namespace with fake NTP
   and NTS-KE servers and clients that send scripted and hostile packets, for parsing,
   authentication, rate limiting, cmdmon over the Unix socket and UDP, config and keys
@@ -128,7 +131,9 @@ Three tiers, each running the C reference and the port side by side:
    The clknetsim runner arrives here: the scenarios run with Rust's servers and C's
    clients, whose logs, statistics and `chronyc` output must not change, and with each
    server's packets compared through clknetsim's pcap dumps. A scripted clknetsim node
-   sends what the scenarios don't: hostile packets, MACs, extension fields.
+   sends what the scenarios don't: hostile packets, MACs, extension fields. Done so
+   far: the runner (`tests/diff_sim.rs`, with `tests/tools/strace-sim.c` choosing each
+   node's `chronyd`), its baseline of two identical C runs in 68 scenarios.
 4. **Sources and the client side:** `ntp_core.c`'s client, peer and broadcast modes,
    `ntp_sources.c`, sample filtering, regression, source statistics, selection and
    combining, source states; the scenarios run with every node Rust's.
