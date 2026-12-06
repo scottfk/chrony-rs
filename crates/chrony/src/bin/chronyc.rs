@@ -503,7 +503,7 @@ impl Client {
     /// `open_socket()`.
     fn open_socket(&mut self, addr: &Address) -> bool {
         self.sock_fd = match addr {
-            Address::Ip(ip) => socket::open_udp_socket(ip, 0),
+            Address::Ip(ip) => socket::open_udp_socket(Some(ip), None, None, 0),
             Address::Unix(path) => self.open_unix_socket(path),
         };
         self.sock_fd >= 0
@@ -1082,7 +1082,7 @@ impl Client {
                 // Timeout must have elapsed, try a resend?
                 new_attempt = true;
             } else {
-                let recv_status = socket::receive(self.sock_fd, reply.as_bytes_mut());
+                let recv_status = socket::receive(self.sock_fd, reply.as_bytes_mut(), 0);
 
                 if recv_status < 0 {
                     new_attempt = true;
