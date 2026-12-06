@@ -33,6 +33,7 @@ pub mod logging;
 pub mod msg;
 pub mod nameserv;
 pub mod pktlength;
+pub mod socket;
 pub mod srcparams;
 pub mod sys;
 pub mod util;

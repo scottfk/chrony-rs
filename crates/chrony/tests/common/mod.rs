@@ -11,6 +11,9 @@
 //! `/etc/hosts` and `/etc/resolv.conf`: names resolve from the fixture only, and other
 //! lookups fail at once (no interface is up), the same for both.
 //!
+//! With `DIFFTEST_KEEP=1` in the environment, each run's output is kept beside the
+//! case's directory, as `<case>.c.out`, `<case>.rust.err` and so on.
+//!
 //! What's compared: the exit status, stdout, and stderr with the log timestamps
 //! (`YYYY-MM-DDTHH:MM:SSZ `) removed, and the files the case lists to check.
 //!
@@ -19,7 +22,9 @@
 //! `chronyd` is the reference's, from `$CHRONY_REFERENCE` (default `../chrony`, built
 //! by tools/build-reference.sh), against the port's. The probes (`probe`) are
 //! `tests/tools/probe.c` linked with the reference's object files, against the port's
-//! `chrony-probe`.
+//! `chrony-probe`. `chronyc` is the reference's against the port's; a case with a
+//! [`Case::server`] script runs it under `fake-cmdmon`, a scripted command socket that
+//! logs the requests to `server.log`, which is compared too.
 
 #![allow(dead_code)]
 
@@ -56,6 +61,7 @@ pub enum Impl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prog {
     Chronyd,
+    Chronyc,
     Probe,
 }
 
@@ -111,6 +117,8 @@ fn c_probe() -> &'static Path {
 pub fn binary(imp: Impl, prog: Prog) -> PathBuf {
     match (imp, prog) {
         (Impl::C, Prog::Chronyd) => reference_dir().join("chronyd"),
+        (Impl::C, Prog::Chronyc) => reference_dir().join("chronyc"),
+        (Impl::Rust, Prog::Chronyc) => PathBuf::from(env!("CARGO_BIN_EXE_chronyc")),
         (Impl::C, Prog::Probe) => c_probe().to_path_buf(),
         (Impl::Rust, Prog::Chronyd) => PathBuf::from(env!("CARGO_BIN_EXE_chronyd")),
         (Impl::Rust, Prog::Probe) => PathBuf::from(env!("CARGO_BIN_EXE_chrony-probe")),
@@ -133,6 +141,10 @@ pub struct Case {
     pub check: Vec<String>,
     /// Run outside the sandbox (as the invoking user).
     pub no_sandbox: bool,
+    /// A `fake-cmdmon` script to run the program under.
+    pub server: Option<Vec<u8>>,
+    /// Standard output to /dev/full (every write fails), not captured.
+    pub stdout_full: bool,
 }
 
 impl Case {
@@ -182,6 +194,20 @@ impl Case {
 
     pub fn no_sandbox(mut self) -> Case {
         self.no_sandbox = true;
+        self
+    }
+
+    /// Write standard output to /dev/full.
+    pub fn stdout_full(mut self) -> Case {
+        self.stdout_full = true;
+        self
+    }
+
+    /// Run under `fake-cmdmon` with this script (see `src/bin/fake_cmdmon.rs`); its
+    /// request log, `server.log`, is checked.
+    pub fn server(mut self, script: impl AsRef<[u8]>) -> Case {
+        self.server = Some(script.as_ref().to_vec());
+        self.check.push("server.log".to_string());
         self
     }
 
@@ -293,8 +319,18 @@ pub fn run(case: &Case, imp: Impl) -> Outcome {
     }
 
     let prog = binary(imp, case.prog.expect("a program"));
+    // The command line before the case's arguments.
+    let mut launch: Vec<std::ffi::OsString> = Vec::new();
+    if let Some(script) = &case.server {
+        std::fs::write(t.join("server.script"), subst(script, &t)).unwrap();
+        launch.push(PathBuf::from(env!("CARGO_BIN_EXE_fake-cmdmon")).into());
+        launch.push(t.join("server.script").into());
+    }
+    launch.push(prog.clone().into());
     let mut cmd = if case.no_sandbox {
-        Command::new(&prog)
+        let mut c = Command::new(&launch[0]);
+        c.args(&launch[1..]);
+        c
     } else {
         let fixtures = manifest_dir().join("tests/fixtures");
         let mut c = Command::new("unshare");
@@ -303,7 +339,7 @@ pub fn run(case: &Case, imp: Impl) -> Outcome {
             .arg("sh")
             .arg(fixtures.join("hosts"))
             .arg(fixtures.join("resolv.conf"))
-            .arg(&prog);
+            .args(&launch);
         c
     };
     // argv[0] is the program's path; chronyd prints it in its usage.
@@ -314,7 +350,11 @@ pub fn run(case: &Case, imp: Impl) -> Outcome {
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(if case.stdout_full {
+            Stdio::from(std::fs::File::create("/dev/full").unwrap())
+        } else {
+            Stdio::piped()
+        })
         .stderr(Stdio::piped());
     for (k, v) in &case.env {
         cmd.env(k, bytes_os(subst(v.as_bytes(), &t)));
@@ -333,7 +373,10 @@ pub fn run(case: &Case, imp: Impl) -> Outcome {
             v
         })
     };
-    let out_t = reader(Box::new(child.stdout.take().unwrap()));
+    let out_t = match child.stdout.take() {
+        Some(o) => reader(Box::new(o)),
+        None => std::thread::spawn(Vec::new),
+    };
     let err_t = reader(Box::new(child.stderr.take().unwrap()));
 
     // A hang is a failure, reported as such rather than stalling the suite.
@@ -374,7 +417,19 @@ pub fn run(case: &Case, imp: Impl) -> Outcome {
     if timed_out {
         stderr.push_str(&format!("[timed out after {}s]\n", RUN_TIMEOUT.as_secs()));
     }
-    Outcome { status, stdout: norm(&out.0), stderr, files, listing }
+    let outcome = Outcome { status, stdout: norm(&out.0), stderr, files, listing };
+    // DIFFTEST_KEEP=1 keeps what each run printed, to look at.
+    if std::env::var_os("DIFFTEST_KEEP").is_some() {
+        let tag = if imp == Impl::C { "c" } else { "rust" };
+        let base = t.with_extension(tag);
+        std::fs::write(base.with_extension(format!("{tag}.out")), &outcome.stdout).unwrap();
+        std::fs::write(
+            base.with_extension(format!("{tag}.err")),
+            format!("status {}\n{}", outcome.status, outcome.stderr),
+        )
+        .unwrap();
+    }
+    outcome
 }
 
 /// Run the case with both implementations and compare; on a difference, the failure

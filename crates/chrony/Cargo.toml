@@ -15,11 +15,21 @@ path = "src/lib.rs"
 name = "chronyd"
 path = "src/bin/chronyd.rs"
 
+[[bin]]
+name = "chronyc"
+path = "src/bin/chronyc.rs"
+
 # A test tool, not installed: runs library functions for the differential tests, as
 # tests/tools/probe.c does with the C reference's objects.
 [[bin]]
 name = "chrony-probe"
 path = "src/bin/chrony_probe.rs"
+test = false
+
+# A test tool, not installed: a scripted chronyd command socket to run chronyc against.
+[[bin]]
+name = "fake-cmdmon"
+path = "src/bin/fake_cmdmon.rs"
 test = false
 
 [dependencies]

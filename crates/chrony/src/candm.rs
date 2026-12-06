@@ -20,6 +20,12 @@ pub unsafe trait Pod: Copy + Sized {
         unsafe { std::slice::from_raw_parts((self as *const Self).cast(), size_of::<Self>()) }
     }
 
+    /// The value's bytes, writable (any bytes are a valid value).
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above, and any bytes written are a valid Pod.
+        unsafe { std::slice::from_raw_parts_mut((self as *mut Self).cast(), size_of::<Self>()) }
+    }
+
     /// A value read from the start of `b` (zeros where `b` is shorter).
     fn from_bytes(b: &[u8]) -> Self {
         let mut buf = vec![0u8; size_of::<Self>()];

@@ -35,9 +35,10 @@ network-facing C on hydra after the kernel, and the reason for this port.
 Phase 1 of 8 (groundwork) is done (2026-12-06): the configuration parser, the keys
 file, logging and the support modules are ported, and `chronyd -p` (print the
 configuration) works. Nothing else of the daemon runs yet: other command lines exit
-with a message. Phase 2 (cmdmon and `chronyc`) is in progress: the `candm.h` message
-layouts, `pktlength.c` and `getdate.c` are ported. The plan and its status live in the [roadmap](#roadmap) below, which is
-updated as each step lands.
+with a message. Phase 2 (`chronyc`) is done (2026-12-06): `chronyc` is complete, every
+command and report, and checked against C's `chronyc` through a scripted stand-in for
+the daemon's command socket. The plan and its status live in the [roadmap](#roadmap)
+below, which is updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
 Gentoo patches (pool vendor zone, systemd unit) and the `/etc/chrony/chrony.conf` path
@@ -106,12 +107,17 @@ Three tiers, each running the C reference and the port side by side:
    other support modules; `chronyd`'s command line and `-p`. Floating point: settled
    (see above). Tested with `chronyd -p` cases and a probe linked with the reference's
    own objects (`tests/tools/probe.c`), against its Rust twin.
-2. **cmdmon** (*in progress*): the `candm.h` request and reply formats in both
-   directions: `chronyc` complete, with its command parsing and `getdate.c` (against C
-   `chronyd`), and C `chronyc` against chrony-rs's cmdmon. Done so far: the message
-   layouts (every size and offset checked against C's) and `pktlength.c`; `getdate.c`,
-   with bison's tables and skeleton carried over, checked on a corpus in six time
-   zones and 20,000 random token sequences.
+2. **chronyc** (*done*, PR #3): the `candm.h` request and reply formats and `chronyc`
+   complete: every command, its parsing and syntax errors, every report in plain,
+   wide, CSV and `-n`/`-N` forms, `getdate.c` for `settime`, the request/reply protocol
+   (retries, the fallback to protocol version 5, replies that don't fit), the Unix
+   socket and UDP, and libedit through FFI. Tested against C's `chronyc`, both run under
+   `fake-cmdmon` (a test tool that answers from a script and logs every request), so
+   the requests sent and everything printed are compared. The message layouts are
+   checked against C's sizes and offsets, and `getdate.c` (bison's tables and skeleton
+   carried over) on a corpus in six time zones and 20,000 random token sequences. The
+   daemon's side of cmdmon (`cmdmon.c`) mostly reports and steers the modules of phases
+   3 to 6, so it lands with them, tested with C's `chronyc` against both `chronyd`s.
 3. **NTP packets:** parsing, symmetric-key authentication (MAC lengths, `sechash`
    hashes), extension fields, interleaved mode, server mode, client logging and rate
    limiting.
@@ -119,7 +125,7 @@ Three tiers, each running the C reference and the port side by side:
    combining, source states; the clknetsim runner, and the scenarios start to pass.
 5. **Clock:** the `sys_linux`/`adjtimex` discipline, steps, `makestep`, leap seconds,
    smoothing, temperature compensation, `rtcsync` and the RTC driver, drift file,
-   statistics logs.
+   statistics logs; `cmdmon.c` complete.
 6. **Refclocks and hardware timestamping:** SHM, SOCK, PHC and RTC refclocks (PPS is off
    in hydra's build), `hwtimestamp`.
 7. **NTS, privileges and hostile input:** NTS-KE client and server over GnuTLS,

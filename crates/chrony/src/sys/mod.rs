@@ -53,6 +53,7 @@ pub fn strerror(e: c_int) -> Vec<u8> {
 unsafe extern "C" {
     static mut stdout: *mut libc::FILE;
     static mut stderr: *mut libc::FILE;
+    static mut stdin: *mut libc::FILE;
 }
 
 /// A glibc `FILE *`: `stdout`, `stderr` or one opened with [`fdopen`].
@@ -68,6 +69,11 @@ impl File {
     pub fn stderr() -> File {
         // SAFETY: reading glibc's stream pointer.
         File(unsafe { stderr })
+    }
+
+    pub fn stdin() -> File {
+        // SAFETY: reading glibc's stream pointer.
+        File(unsafe { stdin })
     }
 
     pub fn is_stderr(self) -> bool {
@@ -87,6 +93,12 @@ impl File {
     pub fn flush(self) {
         // SAFETY: self is a live stream.
         unsafe { libc::fflush(self.0) };
+    }
+
+    /// `fflush(f) != 0 || ferror(f) != 0`: whether the stream failed.
+    pub fn flush_failed(self) -> bool {
+        // SAFETY: self is a live stream.
+        unsafe { libc::fflush(self.0) != 0 || libc::ferror(self.0) != 0 }
     }
 
     /// `setvbuf(f, NULL, _IOLBF, BUFSIZ)`.
@@ -422,6 +434,31 @@ pub fn scan_ulong(s: &[u8]) -> Option<c_ulong> {
     (r == 1).then_some(v)
 }
 
+/// `sscanf(s, "%d/%d", &a, &b) == 2`.
+pub fn scan_int_slash_int(s: &[u8]) -> Option<(c_int, c_int)> {
+    let c = cstring(s);
+    let (mut a, mut b): (c_int, c_int) = (0, 0);
+    // SAFETY: the format matches the pointers; c is a valid C string.
+    let r = unsafe { isoc23_sscanf(c.as_ptr(), c"%d/%d".as_ptr(), &mut a, &mut b) };
+    (r == 2).then_some((a, b))
+}
+
+/// `sscanf(s, "%d %lf %lf %lf", ...)`, starting from the variables' current values.
+pub fn scan_int_double3(s: &[u8], v: (c_int, f64, f64, f64)) -> Scanned<(c_int, f64, f64, f64)> {
+    let c = cstring(s);
+    let (mut a, mut b, mut d, mut e) = v;
+    // SAFETY: the format matches the pointers; c is a valid C string.
+    let count = unsafe { isoc23_sscanf(c.as_ptr(), c"%d %lf %lf %lf".as_ptr(), &mut a, &mut b, &mut d, &mut e) };
+    Scanned { count, values: (a, b, d, e) }
+}
+
+/// `atoi(s)`.
+pub fn atoi(s: &[u8]) -> c_int {
+    let c = cstring(s);
+    // SAFETY: c is a valid C string.
+    unsafe { libc::atoi(c.as_ptr()) }
+}
+
 /// The outcome of a `sscanf()` with several conversions: how many were assigned, and
 /// the variables (a conversion that wasn't reached leaves its variable as it was, so
 /// the callers pass the current values in).
@@ -544,6 +581,22 @@ pub fn format_double(fmt: &CStr, x: f64) -> Vec<u8> {
         buf = vec![0u8; n + 1];
         // SAFETY: as above.
         unsafe { snprintf(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), x) };
+    }
+    buf.truncate(n);
+    buf
+}
+
+/// `snprintf(buf, size, fmt, width, prec, x)` for a format of `%*.*f` shape, without
+/// the size limit.
+pub fn format_double_wp(fmt: &CStr, width: c_int, prec: c_int, x: f64) -> Vec<u8> {
+    let mut buf = vec![0u8; 512];
+    // SAFETY: fmt takes an int, an int and a double; buf has its length in bytes.
+    let n = unsafe { snprintf(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), width, prec, x) };
+    let n = n.max(0) as usize;
+    if n >= buf.len() {
+        buf = vec![0u8; n + 1];
+        // SAFETY: as above.
+        unsafe { snprintf(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), width, prec, x) };
     }
     buf.truncate(n);
     buf

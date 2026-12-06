@@ -6,3 +6,7 @@
 192.0.2.8 ntp2.test
 198.51.100.1 v4only.test
 2001:db8::9 v6only.test
+192.0.2.30 a-very-long-host-name-for-truncation-tests.example.test
+192.0.2.31 abcdefghijklmnopqrstu.tst
+192.0.2.32 abcdefghijklmnopqrstuv.tst
+2001:db8::30 a-very-long-host-name-for-truncation-tests.example.test
