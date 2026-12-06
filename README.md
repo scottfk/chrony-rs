@@ -32,9 +32,11 @@ network-facing C on hydra after the kernel, and the reason for this port.
 
 ## Status
 
-Just started (2026-12-06): this PR has the project docs and the reference build. The plan
-and its status live in the [roadmap](#roadmap) below, which is updated as each step
-lands.
+Phase 1 of 8 (groundwork) is in review (2026-12-06): the configuration parser, the keys
+file, logging and the support modules are ported, and `chronyd -p` (print the
+configuration) works. Nothing else of the daemon runs yet: other command lines exit
+with a message. The plan and its status live in the [roadmap](#roadmap) below, which is
+updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
 Gentoo patches (pool vendor zone, systemd unit) and the `/etc/chrony/chrony.conf` path
@@ -97,18 +99,20 @@ Three tiers, each running the C reference and the port side by side:
 
 ## Roadmap
 
-1. **Groundwork:** the workspace and harnesses (clknetsim runner, namespace sandbox);
-   the config parser (every directive and its errors, `include`, `confdir`,
-   `sourcedir`), the keys file, logging, `util.c`, `array.c` and the other support
-   modules; `chronyc`'s argument and command parsing (`cmdparse.c`, `getdate.c`).
-   Floating point: settled (see above).
+1. **Groundwork** (*in review*): the workspace and the namespace test harness; the
+   config parser (every directive and its errors, `include`, `confdir`, `sourcedir` and
+   its reloads), the keys file, logging, `util.c`, `cmdparse.c`, `nameserv.c` and the
+   other support modules; `chronyd`'s command line and `-p`. Floating point: settled
+   (see above). Tested with `chronyd -p` cases and a probe linked with the reference's
+   own objects (`tests/tools/probe.c`), against its Rust twin.
 2. **cmdmon:** the `candm.h` request and reply formats in both directions: `chronyc`
-   complete (against C `chronyd`), and C `chronyc` against chrony-rs's cmdmon.
+   complete, with its command parsing and `getdate.c` (against C `chronyd`), and C
+   `chronyc` against chrony-rs's cmdmon.
 3. **NTP packets:** parsing, symmetric-key authentication (MAC lengths, `sechash`
    hashes), extension fields, interleaved mode, server mode, client logging and rate
    limiting.
 4. **Sources:** sample filtering, regression, source statistics, selection and
-   combining, source states; the clknetsim scenarios start to pass.
+   combining, source states; the clknetsim runner, and the scenarios start to pass.
 5. **Clock:** the `sys_linux`/`adjtimex` discipline, steps, `makestep`, leap seconds,
    smoothing, temperature compensation, `rtcsync` and the RTC driver, drift file,
    statistics logs.

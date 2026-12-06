@@ -1,0 +1,32 @@
+[package]
+name = "chrony"
+description = "Drop-in Rust port of chrony's NTP daemon chronyd and its control program chronyc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "chrony"
+path = "src/lib.rs"
+
+[[bin]]
+name = "chronyd"
+path = "src/bin/chronyd.rs"
+
+# A test tool, not installed: runs library functions for the differential tests, as
+# tests/tools/probe.c does with the C reference's objects.
+[[bin]]
+name = "chrony-probe"
+path = "src/bin/chrony_probe.rs"
+test = false
+
+[dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+libc.workspace = true
