@@ -27,12 +27,14 @@
  * Doubles are printed with %.17g, so equal output means equal bits.
  *
  * 20261207 - Added the regress probe (regress.c, quantiles.c) - Claude - scottfk
+ * 20261207 - Added the adf util command (addrfilt.c) - Claude - scottfk
  */
 
 #include "config.h"
 #include "sysincl.h"
 
 #include "addressing.h"
+#include "addrfilt.h"
 #include "array.h"
 #include "candm.h"
 #include "cmdparse.h"
@@ -682,6 +684,36 @@ run_util(char *fn, char **w, int n, char *rest)
       printf(" %s", UTI_IPToString(&ips[b]));
     printf("\n");
     DNS_SetAddressFamily(IPADDR_UNSPEC);
+  } else if (!strcmp(fn, "adf")) {
+    /* A table kept between the lines: adf allow|allowall|deny|denyall ADDR BITS,
+       adf check ADDR, adf any FAMILY, adf reset; ADDR "any" is unspecified */
+    static ADF_AuthTable table = NULL;
+    ADF_Status r = ADF_SUCCESS;
+
+    if (!table)
+      table = ADF_CreateTable();
+    if (!strcmp(W(1), "any"))
+      ip.family = IPADDR_UNSPEC;
+    else if (!UTI_StringToIP(W(1), &ip))
+      ip.family = 99;
+    if (!strcmp(W(0), "allow"))
+      r = ADF_Allow(table, &ip, (int)ll(W(2)));
+    else if (!strcmp(W(0), "allowall"))
+      r = ADF_AllowAll(table, &ip, (int)ll(W(2)));
+    else if (!strcmp(W(0), "deny"))
+      r = ADF_Deny(table, &ip, (int)ll(W(2)));
+    else if (!strcmp(W(0), "denyall"))
+      r = ADF_DenyAll(table, &ip, (int)ll(W(2)));
+    if (!strcmp(W(0), "check"))
+      printf("%d\n", ADF_IsAllowed(table, &ip));
+    else if (!strcmp(W(0), "any"))
+      printf("%d\n", ADF_IsAnyAllowed(table, (int)ll(W(1))));
+    else if (!strcmp(W(0), "reset")) {
+      ADF_DestroyTable(table);
+      table = ADF_CreateTable();
+      printf("reset\n");
+    } else
+      printf("%s\n", r == ADF_SUCCESS ? "ok" : "bad");
   } else {
     printf("unknown %s\n", fn);
   }

@@ -50,6 +50,17 @@ impl IpAddr {
     }
 }
 
+/// `INVALID_IF_INDEX`.
+pub const INVALID_IF_INDEX: i32 = -1;
+
+/// `NTP_Local_Address`: the local address, interface and socket of a packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LocalAddress {
+    pub ip_addr: IpAddr,
+    pub if_index: i32,
+    pub sock_fd: i32,
+}
+
 /// `IPSockAddr` (also `NTP_Remote_Address`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct IpSockAddr {

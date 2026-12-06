@@ -21,8 +21,10 @@ macro_rules! c_main {
 }
 
 pub mod addressing;
+pub mod addrfilt;
 pub mod candm;
 pub mod cconv;
+pub mod clientlog;
 pub mod cmac;
 pub mod cmdparse;
 pub mod conf;
@@ -36,6 +38,13 @@ pub mod logging;
 pub mod msg;
 pub mod nameserv;
 pub mod ntp;
+pub mod ntp_auth;
+pub mod ntp_core;
+pub mod ntp_ext;
+pub mod ntp_io;
+pub mod ntp_io_linux;
+pub mod ntp_sources;
+pub mod nts_ntp_server;
 pub mod pktlength;
 pub mod quantiles;
 pub mod reference;

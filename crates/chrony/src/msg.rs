@@ -97,3 +97,8 @@ pub fn pad(s: &[u8], width: i32) -> Vec<u8> {
 pub fn d(x: i64, width: usize) -> Vec<u8> {
     format!("{x:>width$}").into_bytes()
 }
+
+/// `%x`.
+pub fn x(v: u32) -> Vec<u8> {
+    format!("{v:x}").into_bytes()
+}

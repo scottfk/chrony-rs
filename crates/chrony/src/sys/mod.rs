@@ -6,6 +6,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_long, c_uint, c_ulong, c_void};
 
+pub mod linux_ts;
 pub mod nettle;
 
 pub use libc::{gid_t, mode_t, uid_t};
@@ -1198,4 +1199,26 @@ pub fn random() -> i64 {
 pub fn srandom(seed: u32) {
     // SAFETY: srandom() takes no pointers.
     unsafe { c_srandom(seed) }
+}
+
+/// `getifaddrs()`: the name of each entry, in order (an interface appears once per
+/// address), or `None` with errno set.
+pub fn getifaddrs_names() -> Option<Vec<Vec<u8>>> {
+    let mut ifaddr: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs() fills the pointer with a list freed below.
+    if unsafe { libc::getifaddrs(&mut ifaddr) } != 0 {
+        return None;
+    }
+    let mut names = Vec::new();
+    let mut ifa = ifaddr;
+    while !ifa.is_null() {
+        // SAFETY: a valid entry of the list, with a C string name.
+        unsafe {
+            names.push(CStr::from_ptr((*ifa).ifa_name).to_bytes().to_vec());
+            ifa = (*ifa).ifa_next;
+        }
+    }
+    // SAFETY: the list from getifaddrs().
+    unsafe { libc::freeifaddrs(ifaddr) };
+    Some(names)
 }

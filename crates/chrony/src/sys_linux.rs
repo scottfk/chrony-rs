@@ -4,7 +4,9 @@
 //! Not ported yet: the system call filter (`-F`, phase 5) and the PHC functions
 //! (with reference clocks and hardware timestamping, phase 5).
 
-use crate::{cconv, conf, debug_log, log, log_fatal, msg, sys, sys_timex, util};
+use crate::sys::linux_ts;
+use crate::util::Timespec;
+use crate::{cconv, conf, debug_log, log, log_fatal, msg, socket, sys, sys_timex, util};
 use libc::{ADJ_FREQUENCY, ADJ_NANO, ADJ_OFFSET_SINGLESHOT, ADJ_SETOFFSET, ADJ_TICK};
 use std::cell::RefCell;
 
@@ -278,4 +280,140 @@ pub fn drop_root(uid: libc::uid_t, gid: libc::gid_t, context: ProcessContext, cl
 pub fn check_kernel_version(req_major: i32, req_minor: i32) -> bool {
     let (major, minor, patch) = get_kernel_version();
     kernelvercmp(req_major, req_minor, 0, major, minor, patch) <= 0
+}
+
+/// `get_phc_readings()`.
+fn get_phc_readings(phc_fd: i32, max_samples: i32) -> Vec<[Timespec; 3]> {
+    let max_samples = max_samples.clamp(0, linux_ts::PTP_MAX_SAMPLES as i32) as usize;
+    match linux_ts::ptp_sys_offset(phc_fd, max_samples) {
+        Ok(r) => r,
+        Err(e) => {
+            debug_log!("ioctl(", "PTP_SYS_OFFSET", ") failed : ", sys::strerror(e));
+            Vec::new()
+        }
+    }
+}
+
+/// `get_extended_phc_readings()`.
+fn get_extended_phc_readings(phc_fd: i32, max_samples: i32) -> Vec<[Timespec; 3]> {
+    let max_samples = max_samples.clamp(0, linux_ts::PTP_MAX_SAMPLES as i32) as usize;
+    match linux_ts::ptp_sys_offset_extended(phc_fd, max_samples) {
+        Ok(r) => r,
+        Err(e) => {
+            debug_log!("ioctl(", "PTP_SYS_OFFSET_EXTENDED", ") failed : ", sys::strerror(e));
+            Vec::new()
+        }
+    }
+}
+
+/// `get_precise_phc_readings()`.
+fn get_precise_phc_readings(phc_fd: i32, max_samples: i32) -> Vec<[Timespec; 3]> {
+    if max_samples < 1 {
+        return Vec::new();
+    }
+    match linux_ts::ptp_sys_offset_precise(phc_fd) {
+        Ok((device, sys_realtime)) => vec![[sys_realtime, device, sys_realtime]],
+        Err(e) => {
+            debug_log!("ioctl(", "PTP_SYS_OFFSET_PRECISE", ") failed : ", sys::strerror(e));
+            Vec::new()
+        }
+    }
+}
+
+/// `verify_fd_is_phc()`: the descriptor if it's a PHC, else closed.
+fn verify_fd_is_phc(phc_fd: i32) -> i32 {
+    if let Err(e) = linux_ts::ptp_clock_getcaps(phc_fd) {
+        log!(Err, "ioctl(", "PTP_CLOCK_GETCAPS", ") failed : ", sys::strerror(e));
+        sys::close(phc_fd);
+        return -1;
+    }
+    phc_fd
+}
+
+/// `open_phc_by_iface_name()`.
+fn open_phc_by_iface_name(iface: &[u8], flags: i32) -> i32 {
+    let sock_fd = socket::open_udp_socket(None, None, None, 0);
+    if sock_fd < 0 {
+        return -1;
+    }
+
+    let r = linux_ts::ethtool_ts_info(sock_fd, iface);
+
+    // Every path closes the socket (as early as possible in C)
+    socket::close_socket(sock_fd);
+    let (ts_info, name) = match r {
+        Ok(r) => r,
+        Err(None) => return -1,
+        Err(Some(e)) => {
+            debug_log!("ioctl(", "SIOCETHTOOL", ") failed : ", sys::strerror(e));
+            return -1;
+        }
+    };
+
+    if ts_info.phc_index < 0 {
+        debug_log!("PHC missing on ", &name[..]);
+        return -1;
+    }
+
+    let phc_device = msg!("/dev/ptp", ts_info.phc_index);
+    sys::open(&phc_device, flags, 0).unwrap_or(-1)
+}
+
+/// `SYS_Linux_OpenPHC()`: a PHC by its device path or an interface name.
+pub fn open_phc(device: &[u8], flags: i32) -> i32 {
+    let mut phc_fd = -1;
+
+    if device.first() == Some(&b'/') {
+        phc_fd = sys::open(device, flags, 0).unwrap_or(-1);
+        if phc_fd >= 0 {
+            phc_fd = verify_fd_is_phc(phc_fd);
+        }
+    }
+
+    if phc_fd < 0 {
+        phc_fd = open_phc_by_iface_name(device, flags);
+        if phc_fd < 0 {
+            log!(Err, "Could not open PHC (of) ", device);
+            return -1;
+        }
+        phc_fd = verify_fd_is_phc(phc_fd);
+    }
+
+    if phc_fd >= 0 {
+        util::fd_set_cloexec(phc_fd);
+    }
+
+    phc_fd
+}
+
+/// `SYS_Linux_GetPHCReadings()`: readings in the mode that worked (0 tries all; 1
+/// basic, 2 precise, 3 extended), which is remembered in `reading_mode`.
+pub fn get_phc_readings_in_mode(
+    fd: i32,
+    nocrossts: bool,
+    reading_mode: &mut i32,
+    max_readings: i32,
+) -> Vec<[Timespec; 3]> {
+    if (*reading_mode == 2 || *reading_mode == 0) && !nocrossts {
+        let r = get_precise_phc_readings(fd, max_readings);
+        if !r.is_empty() {
+            *reading_mode = 2;
+            return r;
+        }
+    }
+    if *reading_mode == 3 || *reading_mode == 0 {
+        let r = get_extended_phc_readings(fd, max_readings);
+        if !r.is_empty() {
+            *reading_mode = 3;
+            return r;
+        }
+    }
+    if *reading_mode == 1 || *reading_mode == 0 {
+        let r = get_phc_readings(fd, max_readings);
+        if !r.is_empty() {
+            *reading_mode = 1;
+            return r;
+        }
+    }
+    Vec::new()
 }

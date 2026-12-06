@@ -14,8 +14,7 @@ use std::cell::RefCell;
 
 pub const INVALID_SOCK_FD: i32 = -4;
 
-/// `INVALID_IF_INDEX`.
-pub const INVALID_IF_INDEX: i32 = -1;
+pub use crate::addressing::INVALID_IF_INDEX;
 
 pub const SCK_FLAG_BLOCK: i32 = 1;
 pub const SCK_FLAG_BROADCAST: i32 = 2;

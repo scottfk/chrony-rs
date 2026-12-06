@@ -3,6 +3,7 @@
 //! can compare the two. Not installed; see probe.c for the usage.
 
 use chrony::addressing::{IPADDR_INET6, IpAddr, IpSockAddr};
+use chrony::addrfilt::AuthTable;
 use chrony::cmdparse::{self, Status};
 use chrony::conf::{self, Consumers, RefclockParameters};
 use chrony::quantiles::Quantiles;
@@ -788,6 +789,32 @@ fn run_util(f: &[u8], w: &[&[u8]], rest: &[u8]) -> Vec<u8> {
             }
         }
         b"refid" => msg!("[", util::refid_to_string(ll(wi(0)) as u32), "]"),
+        b"adf" => ADF.with(|t| {
+            // probe.c's table kept between the lines
+            let mut t = t.borrow_mut();
+            let ip = if wi(1) == b"any" {
+                IpAddr::unspec()
+            } else {
+                util::string_to_ip(wi(1)).unwrap_or(IpAddr { family: 99, ..IpAddr::unspec() })
+            };
+            let bits = ll(wi(2)) as i32;
+            let r = match wi(0) {
+                b"allow" => t.allow(&ip, bits),
+                b"allowall" => t.allow_all(&ip, bits),
+                b"deny" => t.deny(&ip, bits),
+                b"denyall" => t.deny_all(&ip, bits),
+                _ => Ok(()),
+            };
+            match wi(0) {
+                b"check" => msg!(t.is_allowed(&ip) as i32),
+                b"any" => msg!(t.is_any_allowed(ll(wi(1)) as u16) as i32),
+                b"reset" => {
+                    *t = AuthTable::new();
+                    msg!("reset")
+                }
+                _ => msg!(if r.is_ok() { "ok" } else { "bad" }),
+            }
+        }),
         b"timelog" => util::time_to_log_form(ll(wi(0))),
         b"hex2b" => {
             let a = (ll(wi(1)) as i32).clamp(0, 64) as usize;
@@ -1335,6 +1362,10 @@ fn probe_layout() -> i32 {
     0
 }
 
+thread_local! {
+    static ADF: std::cell::RefCell<AuthTable> = std::cell::RefCell::new(AuthTable::new());
+}
+
 /// probe.c's xorshift generator.
 struct XorShift(u64);
 
@@ -1381,7 +1412,7 @@ fn probe_regress(seed: &[u8], count: &[u8]) -> i32 {
 
     for round in 0..count {
         let n = 2 + (r.next() % 63) as usize;
-        let m = if r.next() % 2 != 0 { 0 } else { (r.next() % 64) as usize };
+        let m = if !r.next().is_multiple_of(2) { 0 } else { (r.next() % 64) as usize };
         let min_samples = (r.next() % 10) as usize;
         make_data(&mut r, &mut x, &mut y, &mut w, n + m);
         out(msg!("round ", round, " n=", n, " m=", m, " min=", min_samples, "\n"));

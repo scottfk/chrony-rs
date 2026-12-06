@@ -118,3 +118,141 @@ pub enum TimestampSource {
     Kernel,
     Hardware,
 }
+
+/// `NTP_Packet`: the header fields and room for extension fields and a MAC, as
+/// the bytes on the wire.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NtpPacket(pub [u8; NTP_PACKET_SIZE]);
+
+impl std::fmt::Debug for NtpPacket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("NtpPacket").field(&&self.0[..NTP_HEADER_LENGTH]).finish()
+    }
+}
+
+impl Default for NtpPacket {
+    fn default() -> Self {
+        NtpPacket([0; NTP_PACKET_SIZE])
+    }
+}
+
+impl NtpPacket {
+    /// A packet with the bytes of a received message (at most the packet size).
+    pub fn from_bytes(data: &[u8]) -> NtpPacket {
+        let mut p = NtpPacket::default();
+        let n = data.len().min(NTP_PACKET_SIZE);
+        p.0[..n].copy_from_slice(&data[..n]);
+        p
+    }
+
+    fn u32_at(&self, o: usize) -> u32 {
+        u32::from_ne_bytes([self.0[o], self.0[o + 1], self.0[o + 2], self.0[o + 3]])
+    }
+
+    fn set_u32_at(&mut self, o: usize, v: u32) {
+        self.0[o..o + 4].copy_from_slice(&v.to_ne_bytes());
+    }
+
+    fn ntp64_at(&self, o: usize) -> crate::util::NtpInt64 {
+        crate::util::NtpInt64 { hi: self.u32_at(o), lo: self.u32_at(o + 4) }
+    }
+
+    fn set_ntp64_at(&mut self, o: usize, v: &crate::util::NtpInt64) {
+        self.set_u32_at(o, v.hi);
+        self.set_u32_at(o + 4, v.lo);
+    }
+
+    pub fn lvm(&self) -> u8 {
+        self.0[0]
+    }
+    pub fn set_lvm(&mut self, v: u8) {
+        self.0[0] = v;
+    }
+    pub fn stratum(&self) -> u8 {
+        self.0[1]
+    }
+    pub fn set_stratum(&mut self, v: u8) {
+        self.0[1] = v;
+    }
+    pub fn poll(&self) -> i8 {
+        self.0[2] as i8
+    }
+    pub fn set_poll(&mut self, v: i8) {
+        self.0[2] = v as u8;
+    }
+    pub fn precision(&self) -> i8 {
+        self.0[3] as i8
+    }
+    pub fn set_precision(&mut self, v: i8) {
+        self.0[3] = v as u8;
+    }
+    /// In network order.
+    pub fn root_delay(&self) -> u32 {
+        self.u32_at(4)
+    }
+    pub fn set_root_delay(&mut self, v: u32) {
+        self.set_u32_at(4, v);
+    }
+    /// In network order.
+    pub fn root_dispersion(&self) -> u32 {
+        self.u32_at(8)
+    }
+    pub fn set_root_dispersion(&mut self, v: u32) {
+        self.set_u32_at(8, v);
+    }
+    /// In network order.
+    pub fn reference_id(&self) -> u32 {
+        self.u32_at(12)
+    }
+    pub fn set_reference_id(&mut self, v: u32) {
+        self.set_u32_at(12, v);
+    }
+    pub fn reference_ts(&self) -> crate::util::NtpInt64 {
+        self.ntp64_at(16)
+    }
+    pub fn set_reference_ts(&mut self, v: &crate::util::NtpInt64) {
+        self.set_ntp64_at(16, v);
+    }
+    pub fn originate_ts(&self) -> crate::util::NtpInt64 {
+        self.ntp64_at(24)
+    }
+    pub fn set_originate_ts(&mut self, v: &crate::util::NtpInt64) {
+        self.set_ntp64_at(24, v);
+    }
+    pub fn receive_ts(&self) -> crate::util::NtpInt64 {
+        self.ntp64_at(32)
+    }
+    pub fn set_receive_ts(&mut self, v: &crate::util::NtpInt64) {
+        self.set_ntp64_at(32, v);
+    }
+    pub fn transmit_ts(&self) -> crate::util::NtpInt64 {
+        self.ntp64_at(40)
+    }
+    pub fn set_transmit_ts(&mut self, v: &crate::util::NtpInt64) {
+        self.set_ntp64_at(40, v);
+    }
+    /// The 32-bit word at a byte offset, in host order (`ntohl()` of it).
+    pub fn be32_at(&self, o: usize) -> u32 {
+        u32::from_be(self.u32_at(o))
+    }
+}
+
+/// `NTP_PacketInfo.auth.mac`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MacInfo {
+    pub start: i32,
+    pub length: i32,
+    pub key_id: u32,
+}
+
+/// `NTP_PacketInfo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PacketInfo {
+    pub length: i32,
+    pub version: i32,
+    pub mode: i32,
+    pub ext_fields: i32,
+    pub ext_field_flags: i32,
+    pub auth_mode: NtpAuthMode,
+    pub mac: MacInfo,
+}
