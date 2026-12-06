@@ -35,8 +35,8 @@ network-facing C on hydra after the kernel, and the reason for this port.
 Phase 1 of 8 (groundwork) is done (2026-12-06): the configuration parser, the keys
 file, logging and the support modules are ported, and `chronyd -p` (print the
 configuration) works. Nothing else of the daemon runs yet: other command lines exit
-with a message. Phase 3 (a stratum-1 server) is in progress: the simulation runner is
-done, and the daemon's frame is next. Phase 2 (`chronyc`) is
+with a message. Phase 3 (a stratum-1 server) is in progress: the simulation runner and
+the daemon's frame modules are done, and sockets and `ntp_io` are next. Phase 2 (`chronyc`) is
 done (2026-12-06): `chronyc` is complete, every
 command and report, and checked against C's `chronyc` through a scripted stand-in for
 the daemon's command socket. The plan and its status live in the [roadmap](#roadmap)
@@ -133,7 +133,10 @@ Three tiers, each running the C reference and the port side by side:
    server's packets compared through clknetsim's pcap dumps. A scripted clknetsim node
    sends what the scenarios don't: hostile packets, MACs, extension fields. Done so
    far: the runner (`tests/diff_sim.rs`, with `tests/tools/strace-sim.c` choosing each
-   node's `chronyd`), its baseline of two identical C runs in 68 scenarios.
+   node's `chronyd`), its baseline of two identical C runs in 68 scenarios; the frame's
+   modules (`sched`, `local`, `smooth`, `reference` with `leapdb`, and the clock
+   drivers `sys_generic`, `sys_timex`, `sys_linux`, `sys_null`; the seccomp filter and
+   the PHC functions wait for phase 5 and 6).
 4. **Sources and the client side:** `ntp_core.c`'s client, peer and broadcast modes,
    `ntp_sources.c`, sample filtering, regression, source statistics, selection and
    combining, source states; the scenarios run with every node Rust's.
