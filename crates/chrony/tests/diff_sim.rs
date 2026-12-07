@@ -3,7 +3,8 @@
 //! the other servers and `chronyc` are C's in both runs, so anything a Rust server
 //! does differently shows in what the C nodes measure and log.
 //!
-//! Each run gets a work tree `target/simtest/<scenario>/<c|rust>/` laid out as the
+//! Each run gets a work tree `target/simtest/<c2|rust>/<scenario>/<c|c2|rust>/` (by
+//! test, then scenario, then implementation) laid out as the
 //! scenarios expect (`../../chronyd`, `../../chronyc`, `../../config.h`), with the
 //! scenario and `test.common` copied, unchanged, into `test/simulation/`. What makes
 //! two runs comparable:
@@ -21,7 +22,8 @@
 //! `tmp/` (the nodes' logs, clknetsim's statistics and frequency/offset logs, the
 //! `chronyc` output, the configuration and key files, the packet dumps). A run with
 //! Rust must also have started at least one Rust server, so a scenario can't pass by
-//! never running the port.
+//! never running the port; the exceptions, scenarios without a stratum-1 server that
+//! has no sources, are listed in `NO_STRATUM1_SERVER` (and fail if that changes).
 //!
 //! `SIM_SCENARIOS=REGEX` limits the scenarios (matched against the file name, e.g.
 //! `^10[0-5]`); `SIM_JOBS=N` sets how many run at once (default: the CPU count).
@@ -163,6 +165,11 @@ fn match_at(pat: &[u8], s: &[u8]) -> bool {
     true
 }
 
+/// The scenarios whose servers all have sources, refclocks or broadcasts (or that
+/// have no server), so none is a Rust stratum-1 server until those are ported.
+const NO_STRATUM1_SERVER: &[&str] =
+    &["104-driftfile", "111-knownclient", "113-leapsecond", "124-tai", "136-broadcast", "138-syncloop"];
+
 /// What a scenario run left.
 struct SimRun {
     dir: PathBuf,
@@ -195,11 +202,11 @@ fn collect(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
     }
 }
 
-/// Run a scenario in `target/simtest/<name>/<tag>/`.
-fn run_scenario(name: &str, imp: Impl, tag: &str) -> SimRun {
+/// Run a scenario in `target/simtest/<test>/<name>/<tag>/`.
+fn run_scenario(test: &str, name: &str, imp: Impl, tag: &str) -> SimRun {
     let tools = tools();
     let reference = reference_dir();
-    let dir = sim_dir().join(name).join(tag);
+    let dir = sim_dir().join(test).join(name).join(tag);
     if dir.exists() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -346,7 +353,7 @@ fn run_all(second: Impl) -> (Vec<String>, Vec<String>) {
             s.spawn(|| {
                 loop {
                     let Some((name, imp, tag, slot)) = queue.lock().unwrap().pop() else { break };
-                    let run = run_scenario(&name, imp, tag);
+                    let run = run_scenario(second_tag, &name, imp, tag);
                     results.lock().unwrap().insert((name, slot), run);
                 }
             });
@@ -358,11 +365,19 @@ fn run_all(second: Impl) -> (Vec<String>, Vec<String>) {
     for name in &names {
         let (c, r) = (&results[&(name.clone(), 0)], &results[&(name.clone(), 1)]);
         let mut d = differences(c, r);
-        if second == Impl::Rust && !c.skipped() && !r.nodes.contains(" rust") {
-            d.push(format!("no Rust chronyd ran (nodes: {})", r.nodes.trim().replace('\n', "; ")));
+        let ran_rust = r.nodes.contains(" rust");
+        let c_only = NO_STRATUM1_SERVER.contains(&name.as_str());
+        if second == Impl::Rust && !c.skipped() && ran_rust == c_only {
+            d.push(if ran_rust {
+                format!("a Rust chronyd ran, unlike before (remove {name} from NO_STRATUM1_SERVER)")
+            } else {
+                format!("no Rust chronyd ran (nodes: {})", r.nodes.trim().replace('\n', "; "))
+            });
         }
         let verdict = if c.skipped() && d.is_empty() {
             "skip"
+        } else if second == Impl::Rust && c_only && d.is_empty() {
+            "same (C servers only)"
         } else if d.is_empty() {
             "same"
         } else {
@@ -397,7 +412,6 @@ fn scenarios_are_deterministic() {
 
 /// The scenarios with Rust's stratum-1 servers.
 #[test]
-#[ignore = "phase 3 in progress: Rust's chronyd doesn't run as a server yet"]
 fn scenarios_with_rust_servers() {
     check(Impl::Rust);
 }

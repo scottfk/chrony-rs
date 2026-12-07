@@ -1222,3 +1222,72 @@ pub fn getifaddrs_names() -> Option<Vec<Vec<u8>>> {
     unsafe { libc::freeifaddrs(ifaddr) };
     Some(names)
 }
+
+// --- processes (main.c) ---
+
+pub fn geteuid() -> uid_t {
+    // SAFETY: geteuid() takes nothing.
+    unsafe { libc::geteuid() }
+}
+
+pub fn getpid() -> libc::pid_t {
+    // SAFETY: getpid() takes nothing.
+    unsafe { libc::getpid() }
+}
+
+/// `getsid(pid)`: its result.
+pub fn getsid(pid: libc::pid_t) -> libc::pid_t {
+    // SAFETY: getsid() takes a plain integer.
+    unsafe { libc::getsid(pid) }
+}
+
+/// `getpwnam(name)`: the user's UID and GID.
+pub fn getpwnam(name: &[u8]) -> Option<(uid_t, gid_t)> {
+    let n = cstring(name);
+    // SAFETY: n is a valid C string; the result is NULL or points to a static
+    // passwd entry, read at once.
+    unsafe {
+        let pw = libc::getpwnam(n.as_ptr());
+        if pw.is_null() { None } else { Some(((*pw).pw_uid, (*pw).pw_gid)) }
+    }
+}
+
+/// `pipe()`: the read and write ends.
+pub fn pipe() -> Result<(c_int, c_int), c_int> {
+    let mut fds = [0 as c_int; 2];
+    // SAFETY: fds has room for the two descriptors.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(errno());
+    }
+    Ok((fds[0], fds[1]))
+}
+
+/// `fork()`: its result.
+pub fn fork() -> libc::pid_t {
+    // SAFETY: chronyd is single-threaded when it forks.
+    unsafe { libc::fork() }
+}
+
+pub fn setsid() -> libc::pid_t {
+    // SAFETY: setsid() takes nothing.
+    unsafe { libc::setsid() }
+}
+
+/// `chdir(path)`: whether it succeeded.
+pub fn chdir(path: &[u8]) -> bool {
+    let p = cstring(path);
+    // SAFETY: p is a valid C string.
+    unsafe { libc::chdir(p.as_ptr()) >= 0 }
+}
+
+/// `waitpid(pid, NULL, 0)`.
+pub fn waitpid(pid: libc::pid_t) {
+    // SAFETY: a NULL status pointer is allowed.
+    unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+}
+
+/// `read(fd, buf, len)`: its result.
+pub fn read(fd: c_int, buf: &mut [u8]) -> isize {
+    // SAFETY: buf is valid for writes of its length.
+    unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) }
+}

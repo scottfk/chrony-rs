@@ -35,8 +35,10 @@ network-facing C on hydra after the kernel, and the reason for this port.
 Phase 1 of 8 (groundwork) is done (2026-12-06): the configuration parser, the keys
 file, logging and the support modules are ported, and `chronyd -p` (print the
 configuration) works. Nothing else of the daemon runs yet: other command lines exit
-with a message. Phase 3 (a stratum-1 server) is in progress: the simulation runner and
-the daemon's frame modules are done, and sockets and `ntp_io` are next. Phase 2 (`chronyc`) is
+with a message. Phase 3 (a stratum-1 server) is in progress: `chronyd` runs as a
+stratum-1 server without sources, and in all 62 of chrony's simulation scenarios that
+have such a server, Rust's gives the C clients the same packets, logs and `chronyc`
+output as C's. The scripted node for hostile packets is next. Phase 2 (`chronyc`) is
 done (2026-12-06): `chronyc` is complete, every
 command and report, and checked against C's `chronyc` through a scripted stand-in for
 the daemon's command socket. The plan and its status live in the [roadmap](#roadmap)
