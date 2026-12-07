@@ -18,10 +18,10 @@ pub struct RtcTime {
     pub tm_isdst: c_int,
 }
 
-const RTC_UIE_ON: c_ulong = 0x7003;
-const RTC_UIE_OFF: c_ulong = 0x7004;
-const RTC_RD_TIME: c_ulong = 0x8024_7009;
-const RTC_SET_TIME: c_ulong = 0x4024_700a;
+pub const RTC_UIE_ON: c_ulong = 0x7003;
+pub const RTC_UIE_OFF: c_ulong = 0x7004;
+pub const RTC_RD_TIME: c_ulong = 0x8024_7009;
+pub const RTC_SET_TIME: c_ulong = 0x4024_700a;
 
 /// The update interrupt flag in the data read from the device.
 pub const RTC_UF: c_ulong = 0x10;

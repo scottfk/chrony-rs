@@ -1,8 +1,7 @@
-//! `sys_linux.c`: the Linux clock driver (the tick and frequency of `adjtimex()`,
-//! stepping with `ADJ_SETOFFSET`) and dropping root with capabilities kept.
-//!
-//! Not ported yet: the system call filter (`-F`, phase 5) and the PHC functions
-//! (with reference clocks and hardware timestamping, phase 5).
+//! `sys_linux.c` and `sys_linux_scmp.c`: the Linux clock driver (the tick and
+//! frequency of `adjtimex()`, stepping with `ADJ_SETOFFSET`), dropping root with
+//! capabilities kept, the seccomp system call filter (`-F`) and the PHC
+//! functions.
 
 use crate::sys::linux_ts;
 use crate::util::Timespec;
@@ -274,6 +273,274 @@ pub fn drop_root(uid: libc::uid_t, gid: libc::gid_t, context: ProcessContext, cl
         Err(sys::CapError::FromText) => log_fatal!("cap_from_text() failed"),
         Err(sys::CapError::SetProc) => log_fatal!("cap_set_proc() failed"),
     }
+}
+
+/// The system calls of the seccomp filter: allowed at level 1.
+const SCMP_ALLOWED: &[&str] = &[
+    // Clock
+    "adjtimex",
+    "clock_adjtime",
+    #[cfg(target_pointer_width = "32")]
+    "clock_adjtime64",
+    "clock_gettime",
+    #[cfg(target_pointer_width = "32")]
+    "clock_gettime64",
+    "gettimeofday",
+    "clock_settime",
+    #[cfg(target_pointer_width = "32")]
+    "clock_settime64",
+    "time",
+    // Process
+    "clone",
+    "clone3",
+    "exit",
+    "exit_group",
+    "getpid",
+    "getrlimit",
+    "getuid",
+    "getuid32",
+    "membarrier",
+    "rseq",
+    "rt_sigaction",
+    "rt_sigreturn",
+    "rt_sigprocmask",
+    "set_tid_address",
+    "sigreturn",
+    "wait4",
+    "waitpid",
+    // Memory
+    "brk",
+    "madvise",
+    "mmap",
+    "mmap2",
+    "mprotect",
+    "mremap",
+    "munmap",
+    "shmdt",
+    // Filesystem
+    "_llseek",
+    "access",
+    "chmod",
+    "chown",
+    "chown32",
+    "faccessat",
+    "fchmodat",
+    "fchownat",
+    "fstat",
+    "fstat64",
+    "fstatat64",
+    "getdents",
+    "getdents64",
+    "lseek",
+    "lstat",
+    "lstat64",
+    "newfstatat",
+    "readlink",
+    "readlinkat",
+    "rename",
+    "renameat",
+    "renameat2",
+    "stat",
+    "stat64",
+    "statfs",
+    "statfs64",
+    "statx",
+    "unlink",
+    "unlinkat",
+    // Socket
+    "accept",
+    "bind",
+    "connect",
+    "getsockname",
+    "getsockopt",
+    "recv",
+    "recvfrom",
+    "recvmmsg",
+    #[cfg(target_pointer_width = "32")]
+    "recvmmsg_time64",
+    "recvmsg",
+    "send",
+    "sendmmsg",
+    "sendmsg",
+    "sendto",
+    "shutdown",
+    // TODO: check socketcall arguments
+    "socketcall",
+    // General I/O
+    "_newselect",
+    "close",
+    "open",
+    "openat",
+    "pipe",
+    "pipe2",
+    "poll",
+    "ppoll",
+    #[cfg(target_pointer_width = "32")]
+    "ppoll_time64",
+    "pread64",
+    "pselect6",
+    #[cfg(target_pointer_width = "32")]
+    "pselect6_time64",
+    "read",
+    "readv",
+    "futex",
+    #[cfg(target_pointer_width = "32")]
+    "futex_time64",
+    "select",
+    "set_robust_list",
+    "write",
+    "writev",
+    // Miscellaneous
+    "getrandom",
+    "sysinfo",
+    "uname",
+];
+
+/// Denied at level 2.
+const SCMP_DENIED_ANY: &[&str] = &["execve", "execveat", "fork", "ptrace", "vfork"];
+
+/// Denied at level 2 in the NTS-KE helpers.
+const SCMP_DENIED_NTSKE: &[&str] = &["ioctl", "setsockopt", "socket"];
+
+/// The domains of sockets the main process may open at level 1.
+const SCMP_SOCKET_DOMAINS: &[i32] = &[libc::AF_NETLINK, libc::AF_UNIX, libc::AF_INET, libc::AF_INET6];
+
+/// The socket options it may set.
+const SCMP_SOCKET_OPTIONS: &[(i32, i32)] = &[
+    (libc::SOL_IP, libc::IP_PKTINFO),
+    (libc::SOL_IP, libc::IP_FREEBIND),
+    (libc::SOL_IP, libc::IP_TOS),
+    (libc::SOL_IPV6, libc::IPV6_V6ONLY),
+    (libc::SOL_IPV6, libc::IPV6_RECVPKTINFO),
+    (libc::SOL_IPV6, libc::IPV6_TCLASS),
+    (libc::SOL_SOCKET, libc::SO_BINDTODEVICE),
+    (libc::SOL_SOCKET, libc::SO_BROADCAST),
+    (libc::SOL_SOCKET, libc::SO_REUSEADDR),
+    (libc::SOL_SOCKET, libc::SO_REUSEPORT),
+    (libc::SOL_SOCKET, libc::SO_TIMESTAMP),
+    (libc::SOL_SOCKET, libc::SO_TIMESTAMPNS),
+    (libc::SOL_SOCKET, libc::SO_SELECT_ERR_QUEUE),
+    (libc::SOL_SOCKET, libc::SO_TIMESTAMPING),
+];
+
+/// The fcntl calls it may make.
+const SCMP_FCNTLS: &[i32] = &[libc::F_GETFD, libc::F_SETFD, libc::F_GETFL, libc::F_SETFL];
+
+/// The ioctls it may make (`TCGETS2` is `sys_linux_scmp.c`'s).
+const SCMP_IOCTLS: &[libc::c_ulong] = &[
+    libc::FIONREAD as libc::c_ulong,
+    libc::TCGETS as libc::c_ulong,
+    libc::TIOCGWINSZ as libc::c_ulong,
+    linux_ts::PTP_EXTTS_REQUEST,
+    linux_ts::PTP_SYS_OFFSET,
+    linux_ts::PTP_PIN_SETFUNC,
+    linux_ts::PTP_SYS_OFFSET_EXTENDED,
+    linux_ts::PTP_SYS_OFFSET_PRECISE,
+    sys::rtc::RTC_RD_TIME,
+    sys::rtc::RTC_SET_TIME,
+    sys::rtc::RTC_UIE_ON,
+    sys::rtc::RTC_UIE_OFF,
+    linux_ts::SIOCETHTOOL,
+    libc::TCGETS2 as libc::c_ulong,
+];
+
+/// `check_seccomp_applicability()`.
+fn check_seccomp_applicability() {
+    if conf::get_mail_on_change().0 {
+        log_fatal!("mailonchange directive cannot be used with -F enabled");
+    }
+}
+
+/// `SYS_Linux_EnableSystemCallFilter()`.
+pub fn enable_system_call_filter(level: i32, context: ProcessContext) {
+    use crate::sys::seccomp::{self, ACT_ALLOW, ACT_KILL, ACT_TRAP, Filter};
+
+    // Sign of the level determines the deny action (kill or SIGSYS). At level 1,
+    // selected syscalls are allowed, others are denied. At level 2, selected
+    // syscalls are denied, others are allowed.
+
+    let deny_action = if level > 0 { ACT_KILL } else { ACT_TRAP };
+    let level = level.wrapping_abs();
+
+    let default_action = match level {
+        1 => deny_action,
+        2 => ACT_ALLOW,
+        _ => log_fatal!("Unsupported filter level"),
+    };
+
+    if context == ProcessContext::Main {
+        // Check if the chronyd configuration is supported
+        check_seccomp_applicability();
+
+        // At level 1, start a helper process which will not have a seccomp
+        // filter. It will be used for getaddrinfo(), for which it is difficult
+        // to maintain a list of required system calls (with glibc it depends on
+        // what NSS modules are installed and enabled on the system).
+        if default_action != ACT_ALLOW {
+            crate::privops::start_helper();
+        }
+    } else if context == ProcessContext::PrivopsHelper {
+        // The privops helper on Linux doesn't have any filter loaded
+        return;
+    }
+
+    let Some(mut ctx) = Filter::new(default_action) else {
+        log_fatal!("Failed to initialize seccomp");
+    };
+
+    let add = |ctx: &mut Filter, action, name: &str, args: &[(u32, u64)]| {
+        if !ctx.rule_add(action, seccomp::syscall(name), args) {
+            log_fatal!("Failed to add seccomp rules");
+        }
+    };
+
+    if default_action != ACT_ALLOW {
+        for name in SCMP_ALLOWED {
+            add(&mut ctx, ACT_ALLOW, name, &[]);
+        }
+    } else {
+        for name in SCMP_DENIED_ANY {
+            add(&mut ctx, deny_action, name, &[]);
+        }
+
+        if context == ProcessContext::NtskeHelper {
+            for name in SCMP_DENIED_NTSKE {
+                add(&mut ctx, deny_action, name, &[]);
+            }
+        }
+    }
+
+    if default_action != ACT_ALLOW && context == ProcessContext::Main {
+        // Allow opening sockets in selected domains
+        for &domain in SCMP_SOCKET_DOMAINS {
+            add(&mut ctx, ACT_ALLOW, "socket", &[(0, domain as u64)]);
+        }
+
+        // Allow selected socket options
+        for &(level, option) in SCMP_SOCKET_OPTIONS {
+            add(&mut ctx, ACT_ALLOW, "setsockopt", &[(1, level as u64), (2, option as u64)]);
+        }
+
+        // Allow selected fcntl calls
+        for &f in SCMP_FCNTLS {
+            add(&mut ctx, ACT_ALLOW, "fcntl", &[(1, f as u64)]);
+            add(&mut ctx, ACT_ALLOW, "fcntl64", &[(1, f as u64)]);
+        }
+
+        // Allow selected ioctls
+        for &i in SCMP_IOCTLS {
+            add(&mut ctx, ACT_ALLOW, "ioctl", &[(1, i)]);
+        }
+    }
+
+    if !ctx.load() {
+        log_fatal!("Failed to load seccomp rules");
+    }
+
+    crate::logging::message(
+        if context == ProcessContext::Main { crate::logging::Severity::Info } else { crate::logging::Severity::Debug },
+        msg!("Loaded seccomp filter (level ", level, ")"),
+    );
 }
 
 /// `SYS_Linux_CheckKernelVersion()`: whether the kernel is at least the version.

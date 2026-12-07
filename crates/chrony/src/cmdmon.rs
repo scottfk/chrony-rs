@@ -686,31 +686,29 @@ fn handle_ntp_source_name(request: &CmdRequest, reply: &mut CmdReply) {
 
 fn handle_auth_data(request: &CmdRequest, reply: &mut CmdReply) {
     let r: ReqAuthData = request.get();
-    let Some((mode, key_id, key_type, key_length)) = ntp_sources::get_auth_report(&ip_from_wire(r.ip_addr)) else {
+    let Some(report) = ntp_sources::get_auth_report(&ip_from_wire(r.ip_addr)) else {
         status(reply, STT_NOSUCHSOURCE);
         return;
     };
 
     reply.reply = RPY_AUTH_DATA.to_be();
 
-    let mode = match mode {
+    let mode = match report.mode {
         NtpAuthMode::None => RPY_AD_MD_NONE,
         NtpAuthMode::Symmetric => RPY_AD_MD_SYMMETRIC,
         NtpAuthMode::Nts => RPY_AD_MD_NTS,
         _ => 0,
     };
-    // The NTS fields are zero without NTS, and the time of the last key exchange
-    // -1 (none)
     reply.set(&RpyAuthData {
         mode: mode.to_be(),
-        key_type: (key_type as u16).to_be(),
-        key_id: key_id.to_be(),
-        key_length: (key_length as u16).to_be(),
-        ke_attempts: 0,
-        last_ke_ago: u32::MAX.to_be(),
-        cookies: 0,
-        cookie_length: 0,
-        nak: 0,
+        key_type: (report.key_type as u16).to_be(),
+        key_id: report.key_id.to_be(),
+        key_length: (report.key_length as u16).to_be(),
+        ke_attempts: (report.ke_attempts as u16).to_be(),
+        last_ke_ago: report.last_ke_ago.to_be(),
+        cookies: (report.cookies as u16).to_be(),
+        cookie_length: (report.cookie_length as u16).to_be(),
+        nak: (report.nak as u16).to_be(),
         pad: 0,
         eor: 0,
     });

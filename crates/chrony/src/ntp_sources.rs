@@ -2,8 +2,9 @@
 //! `ntp_core` instances by address, names resolved asynchronously into addresses,
 //! pools of sources sharing a name, and replacement and refreshment of addresses.
 //!
-//! `NSR_UpdateSourceNtpAddress()` (and the saved address update it needs while a
-//! record is locked) is called only by the NTS client, which comes later.
+//! `NSR_UpdateSourceNtpAddress()` is called by the NTS client, which can change
+//! the address of a source while its record is being changed (the record lock):
+//! the update is saved and made after that.
 
 use crate::addressing::{IPADDR_ID, IPADDR_INET4, IPADDR_INET6, IPADDR_UNSPEC, IpAddr, IpSockAddr, LocalAddress};
 use crate::local::{self, ChangeType, HandlerId};
@@ -12,7 +13,7 @@ use crate::ntp_core::{self, LocalTimestamp, NcrInstance, NtpReport, NtpSourceTyp
 use crate::sched::{self, TimeoutId};
 use crate::srcparams::{Connectivity, SourceParameters};
 use crate::util::{self, Timespec};
-use crate::{conf, debug_log, log, logging, nameserv, nameserv_async, ntp};
+use crate::{conf, debug_log, log, logging, nameserv_async, ntp};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -142,6 +143,11 @@ struct State {
     next_replacement: f64,
     last_refreshment: f64,
     logged_no_resolving: bool,
+    /// A record is being modified (or created).
+    record_lock: bool,
+    /// `saved_address_update`: the update postponed while `record_lock` was set
+    /// (an old address that isn't real for none).
+    saved_address_update: (IpSockAddr, IpSockAddr),
 }
 
 thread_local! {
@@ -165,6 +171,11 @@ thread_local! {
         next_replacement: 0.0,
         last_refreshment: 0.0,
         logged_no_resolving: false,
+        record_lock: false,
+        saved_address_update: (
+            IpSockAddr { ip_addr: IpAddr { addr: [0; 16], family: 0, pad: 0 }, port: 0 },
+            IpSockAddr { ip_addr: IpAddr { addr: [0; 16], family: 0, pad: 0 }, port: 0 },
+        ),
     }) };
 }
 
@@ -358,7 +369,12 @@ fn add_source(
     };
 
     let name = name.map_or_else(|| util::ip_to_string(&remote_addr.ip_addr), |n| n.to_vec());
-    let data = ntp_core::create_instance(remote_addr, type_, params);
+    st(|s| {
+        assert!(!s.record_lock);
+        s.record_lock = true;
+    });
+    let data = ntp_core::create_instance(remote_addr, type_, params, &name);
+    st(|s| s.record_lock = false);
     let record = SourceRecord {
         remote_addr: ntp_core::get_remote_address(&data),
         data: data.clone(),
@@ -390,6 +406,9 @@ fn add_source(
 
     st(|s| log_source(s, s.records[slot].as_ref().expect("the new record"), true, true));
 
+    // The new instance is allowed to change its address immediately
+    handle_saved_address_update();
+
     Status::Success
 }
 
@@ -415,7 +434,11 @@ fn change_source_address(old_addr: &IpSockAddr, new_addr: &IpSockAddr, replaceme
     };
 
     let data = record_data(slot1);
-    ntp_core::change_remote_address(&data, new_addr);
+    st(|s| {
+        assert!(!s.record_lock);
+        s.record_lock = true;
+    });
+    ntp_core::change_remote_address(&data, new_addr, !replacement);
 
     let (name, start) = st(|s| {
         let auto_start = s.auto_start_sources;
@@ -450,6 +473,8 @@ fn change_source_address(old_addr: &IpSockAddr, new_addr: &IpSockAddr, replaceme
     if start {
         ntp_core::start_instance(&data);
     }
+
+    st(|s| s.record_lock = false);
 
     let severity = if util::is_ip_real(&old_addr.ip_addr) { logging::Severity::Info } else { logging::Severity::Debug };
 
@@ -495,7 +520,63 @@ fn replace_source_connectable(old_addr: &IpSockAddr, new_addr: &IpSockAddr) -> b
         return false;
     }
 
-    change_source_address(old_addr, new_addr, true) != Status::AlreadyInUse
+    if change_source_address(old_addr, new_addr, true) == Status::AlreadyInUse {
+        return false;
+    }
+
+    handle_saved_address_update();
+
+    true
+}
+
+/// `handle_saved_address_update()`.
+fn handle_saved_address_update() {
+    let (old, new) = st(|s| s.saved_address_update);
+    if !util::is_ip_real(&old.ip_addr) {
+        return;
+    }
+
+    if change_source_address(&old, &new, false) != Status::Success {
+        // This is expected to happen only if the old address is wrong
+        log!(Err, "Could not change ", util::ip_sock_addr_to_string(&old), " to ", util::ip_sock_addr_to_string(&new));
+    }
+
+    st(|s| s.saved_address_update.0.ip_addr.family = IPADDR_UNSPEC);
+}
+
+/// `NSR_UpdateSourceNtpAddress()`.
+pub fn update_source_ntp_address(old_addr: &IpSockAddr, new_addr: &IpSockAddr) -> Status {
+    if !util::is_ip_real(&old_addr.ip_addr) || !util::is_ip_real(&new_addr.ip_addr) {
+        return Status::InvalidAF;
+    }
+
+    let locked = st(|s| {
+        if util::compare_ips(&old_addr.ip_addr, &new_addr.ip_addr, None) != 0 && find_slot(s, &new_addr.ip_addr).0 {
+            return Err(Status::AlreadyInUse);
+        }
+        Ok(s.record_lock)
+    });
+    let locked = match locked {
+        Ok(l) => l,
+        Err(status) => return status,
+    };
+
+    // If a record is being modified (e.g. by change_source_address(), or the
+    // source is just being created), postpone the change to avoid corruption
+
+    if !locked {
+        return change_source_address(old_addr, new_addr, false);
+    }
+
+    st(|s| {
+        if util::is_ip_real(&s.saved_address_update.0.ip_addr) {
+            return Status::TooManySources;
+        }
+
+        s.saved_address_update = (*old_addr, *new_addr);
+
+        Status::Success
+    })
 }
 
 /// `process_resolved_name()`.
@@ -694,8 +775,7 @@ fn resolve_sources_now() {
         return;
     };
 
-    // PRV_ReloadDNS()
-    nameserv::reload();
+    crate::privops::reload_dns();
 
     // Start with the first source in the list, name_resolve_handler will iterate
     // over the rest
@@ -1306,7 +1386,7 @@ pub fn report_source(ip_addr: &IpAddr) -> Option<(i32, i32)> {
 }
 
 /// `NSR_GetAuthReport()`.
-pub fn get_auth_report(address: &IpAddr) -> Option<(ntp::NtpAuthMode, u32, i32, i32)> {
+pub fn get_auth_report(address: &IpAddr) -> Option<crate::ntp_auth::AuthReport> {
     find_instance(address).map(|data| ntp_core::get_auth_report(&data))
 }
 
@@ -1340,5 +1420,9 @@ pub fn get_activity_report() -> ActivityReport {
     report
 }
 
-/// `NSR_DumpAuthData()`: `NAU_DumpData()` saves only NTS cookies.
-pub fn dump_auth_data() {}
+/// `NSR_DumpAuthData()`.
+pub fn dump_auth_data() {
+    for (_, data) in all_records() {
+        ntp_core::dump_auth_data(&data);
+    }
+}

@@ -1146,10 +1146,19 @@ pub fn is_memory_equal(a: &[u8], b: &[u8], len: usize) -> bool {
 /// `UTI_SetQuitSignalsHandler()`: `handler` for SIGINT, SIGTERM, SIGQUIT and SIGHUP,
 /// and for SIGPIPE too unless `ignore_sigpipe`, which ignores it.
 pub fn set_quit_signals_handler(handler: extern "C" fn(libc::c_int), ignore_sigpipe: bool) {
+    set_quit_signals_action(handler as usize, ignore_sigpipe);
+}
+
+/// `UTI_SetQuitSignalsHandler(SIG_IGN, ignore_sigpipe)`.
+pub fn ignore_quit_signals(ignore_sigpipe: bool) {
+    set_quit_signals_action(libc::SIG_IGN, ignore_sigpipe);
+}
+
+fn set_quit_signals_action(handler: libc::sighandler_t, ignore_sigpipe: bool) {
     // SAFETY: a zeroed sigaction is valid; the calls get valid pointers.
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = handler as usize;
+        sa.sa_sigaction = handler;
         sa.sa_flags = libc::SA_RESTART;
         if libc::sigemptyset(&mut sa.sa_mask) < 0 {
             crate::log_fatal!("sigemptyset() failed");

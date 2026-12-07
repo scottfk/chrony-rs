@@ -32,7 +32,7 @@ network-facing C on hydra after the kernel, and the reason for this port.
 
 ## Status
 
-Phases 1 to 6 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
+Phases 1 to 7 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
 parser, the keys file, logging and the support modules, with `chronyd -p` (print the
 configuration). Phase 2 (`chronyc`, 2026-12-06) is complete, every command and report,
 checked against C's `chronyc` through a scripted stand-in for the daemon's command
@@ -49,8 +49,12 @@ C's. Phase 5 (the clock, 2026-12-07) added the RTC driver (`rtcfile`, `-s`, trim
 and temperature compensation, so 927 of 961 node runs are now Rust's. Phase 6
 (reference clocks, 2026-12-07) added the SHM, SOCK, PHC and RTC refclocks, and with
 them every node of every scenario that runs in hydra's build is Rust's (967 node
-runs), all the same as C's. Configuring NTS sources or an NTS server still exits
-with a "not supported yet" message until phase 7. The plan and its status live in the [roadmap](#roadmap)
+runs), all the same as C's. Phase 7 (NTS, privileges and hostile input, 2026-12-07)
+added NTS (NTS-KE over GnuTLS, cookies, AES-SIV and the NTS extension fields, client and
+server, with the NTS-KE helper processes), privops and the seccomp filter: with it every
+upstream scenario runs, `139-nts` included, and comes out the same as C's, and a Rust
+server or client works with a C one over a real network, under every filter level. The
+plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
@@ -103,14 +107,18 @@ Three tiers, each running the C reference and the port side by side:
   `test/simulation` scenarios run unchanged with the same seeds, once with C's
   `chronyd` and once with Rust's in some of the nodes, and their logs, statistics,
   `chronyc` output and every node's packets are compared byte for byte
-  (`tests/diff_sim.rs`); two C runs agree in all of them but the two that skip in
-  hydra's build (139-nts needs gnutls's `certtool`, 152-maxtxbuffers a debug build).
+  (`tests/diff_sim.rs`); two C runs agree in all of them but 152-maxtxbuffers, which
+  skips in hydra's build (it needs a debug build). gnutls's `certtool` isn't
+  installed on hydra (USE=-tools), so 139-nts gets its keys and certificates from a
+  stand-in (`tests/tools/certtool`) that makes them with openssl, deterministically.
 - **Namespaces on the host:** a private user, network and mount namespace with fake NTP
   and NTS-KE servers and clients that send scripted and hostile packets, for parsing,
   authentication, rate limiting, cmdmon over the Unix socket and UDP, config and keys
   files, and `chronyc` against both daemons. The output, exit status, syslog, files
   written and packets sent are compared. chrony's `test/system` scripts run here too,
-  where they don't need real root.
+  where they don't need real root. What can't be compared byte for byte, NTS between C's
+  and Rust's daemons over a real loopback with NTS-KE helpers, privops and the filter
+  levels, is checked to work (`tests/nts_interop.rs`).
 - **Root on a test VM:** steering the real clock, the RTC, the privilege drop to `ntp`
   with capabilities, and the seccomp filter levels.
 
@@ -212,9 +220,46 @@ Three tiers, each running the C reference and the port side by side:
    not newer), the PHC clock model only `extpps` uses (clknetsim has no external
    timestamps) and RTC polling (its RTC always interrupts). `extpps` and a PHC on a
    NIC are checked in phase 8's VM rehearsal, where the hardware allows.
-7. **NTS, privileges and hostile input:** NTS-KE client and server over GnuTLS,
-   cookies, AEAD; privops, the drop to `ntp` with capabilities, seccomp filter levels;
-   hostile input across the packet, cmdmon and NTS-KE paths.
+7. **NTS, privileges and hostile input** (*done*, 2026-12-07): `siv_nettle.c` (AES-SIV-CMAC
+   and AES-GCM-SIV through nettle), `tls_gnutls.c`, the NTS-KE session state machine
+   and records (`nts_ke_session.c`), the NTS-KE client and server (`nts_ke_client.c`,
+   `nts_ke_server.c`: cookies, server keys with rotation and `ntsdumpdir`, the helper
+   processes the server passes connections to, rate limiting), the NTS extension
+   fields of NTP (`nts_ntp_auth.c`, `nts_ntp_client.c` with saved cookies,
+   `nts_ntp_server.c`), NTS-KE's negotiated server and port changing a source's
+   address, `chronyc authdata`, `privops.c` (names resolved in a helper at `-F 1`) and
+   the seccomp filter (`-F`, the syscall, socket, `fcntl` and `ioctl` lists of C's,
+   names resolved by libseccomp). The resolving thread is a plain pthread as in C,
+   since `std::thread` calls `gettid()`, which level 1 doesn't allow. Every simulation
+   scenario now runs (139-nts with a deterministic stand-in for `certtool`), so no
+   node is left to C's and the runner's `C_ONLY` list is gone. A new scenario, `tests/sim/910-nts`, has the scripted node do
+   NTS-KE over TLS (`ntp-script` links GnuTLS and nettle): requests with every kind of
+   bad, missing, duplicated, unknown, oversized and misplaced record, cut into TLS
+   records anywhere, then NTP requests with bad unique identifiers, cookies,
+   placeholders and authenticators (NAKs and drops), cookies of rotated keys and the
+   NTS-KE rate limit. Another, `tests/sim/911-nts-client`, turns the scripted node
+   into a hostile NTS-KE and NTP server for an NTS client: 30 NTS-KE responses with
+   errors, missing, duplicated and unknown records, cookies of every length, server
+   and port negotiation (names with spaces, dots, an address), then NTP responses
+   with a wrong, short or missing unique identifier, bad and missing authenticators,
+   unencrypted and malformed fields, odd cookies, other modes and a NAK. Start-up cases in `tests/diff_chronyd.rs` cover certificates and
+   keys (missing, garbage, swapped, world-readable), every way the server keys and the
+   saved cookies can be bad, NTS with peers, and the filter levels. NTS between C's and
+   Rust's daemons over a real loopback (`tests/nts_interop.rs`) runs both pairings and
+   the filters at levels 1, 2 and -1 with NTS-KE helpers and privops, which clknetsim
+   can't (it can't pass descriptors). On the test VM, as real root and as hydra runs
+   it, a server (`-u ntp -F 2`, NTS-KE helpers) and a client (`-u ntp -F 1`, steering
+   the clock) work in all four pairings of C's and Rust's, with the same users,
+   capabilities (`cap_sys_time` alone in the client), filters and NTS state. A
+   mutation check (53 deliberate bugs in NTS, privops and the filter) catches 41.
+   The other 12 can't change what the tests see: checks of cookies only the server
+   can make (their plaintext) and of lengths an earlier check or the caller already
+   bounds (a field after the authenticator, nonce and padding limits, the response
+   size, the authenticator's minimum size, SIV key lengths), an address family
+   clknetsim's resolver never mixes, a trailing dot that resolves the same, a saved
+   cookie time from the future (clamped to the run's own time), privops' `errno`
+   after a failed resolution, and which filter denies a call no process makes and
+   with which signal.
 8. **Packaging:** a Gentoo ebuild that installs the two Rust programs over C's, a
    rehearsal on the test VM, then hydra (where `chronyd` runs as `-u ntp -F 2`).
 

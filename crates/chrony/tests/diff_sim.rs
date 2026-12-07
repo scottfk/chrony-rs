@@ -1,7 +1,6 @@
 //! chrony's own simulation scenarios (the reference's `test/simulation`), run under
-//! clknetsim with every node C's `chronyd` and then with every node Rust's that
-//! doesn't need a later phase (NTS). `chronyc`
-//! is C's in both runs, so anything a Rust node does differently shows in its own
+//! clknetsim with every node C's `chronyd` and then with every node Rust's.
+//! `chronyc` is C's in both runs, so anything a Rust node does differently shows in its own
 //! logs and packets and in what the other nodes measure.
 //!
 //! Each run gets a work tree `target/simtest/<c2|rust>/<scenario>/<c|c2|rust>/` (by
@@ -23,8 +22,7 @@
 //! `tmp/` (the nodes' logs, clknetsim's statistics and frequency/offset logs, the
 //! `chronyc` output, the configuration and key files, the packet dumps). A run with
 //! Rust must also have started at least one Rust node, so a scenario can't pass by
-//! never running the port; the exceptions, scenarios whose nodes all need a later
-//! phase, are listed in `C_ONLY` (and fail if that changes).
+//! never running the port.
 //!
 //! Scripted scenarios (`tests/sim/9xx-*`, sharing `tests/sim/script.common`) run
 //! along with chrony's: a server and `tests/tools/ntp-script`, a clknetsim node that
@@ -98,7 +96,7 @@ fn tools() -> &'static Path {
             .args(["-O2", "-Wall", "-Wextra", "-Werror", "-o"])
             .arg(&tmp)
             .arg(manifest_dir().join("tests/tools/ntp-script.c"))
-            .args(["-lnettle", "-lm"])
+            .args(["-lnettle", "-lgnutls", "-lm"])
             .status()
             .unwrap();
         assert!(status.success(), "building ntp-script failed");
@@ -119,6 +117,13 @@ fn tools() -> &'static Path {
         std::fs::rename(&tmp, dir.join("urandom")).unwrap();
 
         std::fs::write(dir.join("seed.bash"), "RANDOM=12345\n").unwrap();
+
+        // The deterministic stand-in for GnuTLS's certtool (139-nts and 910-nts)
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tmp = bin.join(format!("certtool.{}", std::process::id()));
+        std::fs::copy(manifest_dir().join("tests/tools/certtool"), &tmp).unwrap();
+        std::fs::rename(&tmp, bin.join("certtool")).unwrap();
         dir
     })
 }
@@ -196,10 +201,6 @@ fn match_at(pat: &[u8], s: &[u8]) -> bool {
     true
 }
 
-/// The scenarios whose nodes all need a later phase (NTS), so they
-/// run only C's chronyd.
-const C_ONLY: &[&str] = &[];
-
 /// What a scenario run left.
 struct SimRun {
     dir: PathBuf,
@@ -275,6 +276,7 @@ exec unshare --user --map-user="$u" --map-group="$g" -- "$@""#;
         .env("SIM_RUST_CHRONYD", binary(Impl::Rust, Prog::Chronyd))
         .env("SIM_STATE", &state)
         .env("SIM_NTP_SCRIPT", tools.join("ntp-script"))
+        .env("PATH", search_path(tools))
         .env_remove("CLKNETSIM_PCAP_DUMP")
         .output()
         .unwrap();
@@ -289,6 +291,13 @@ exec unshare --user --map-user="$u" --map-group="$g" -- "$@""#;
         nodes: std::fs::read_to_string(state.join("nodes")).unwrap_or_default(),
         dir,
     }
+}
+
+/// PATH with the tools' `bin` (the certtool stand-in) first.
+fn search_path(tools: &Path) -> std::ffi::OsString {
+    let mut paths = vec![tools.join("bin")];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    std::env::join_paths(paths).unwrap()
 }
 
 /// The NTP packets in a pcap dump (nanosecond pcap, Ethernet), as one line each.
@@ -399,19 +408,11 @@ fn run_all(second: Impl) -> (Vec<String>, Vec<String>) {
         if own_scenario_dir().join(name).exists() && c.status != 0 {
             d.push(format!("the scripted scenario failed with C's server (status {})", c.status));
         }
-        let ran_rust = r.nodes.contains(" rust");
-        let c_only = C_ONLY.contains(&name.as_str());
-        if second == Impl::Rust && !c.skipped() && ran_rust == c_only {
-            d.push(if ran_rust {
-                format!("a Rust chronyd ran, unlike before (remove {name} from C_ONLY)")
-            } else {
-                format!("no Rust chronyd ran (nodes: {})", r.nodes.trim().replace('\n', "; "))
-            });
+        if second == Impl::Rust && !c.skipped() && !r.nodes.contains(" rust") {
+            d.push(format!("no Rust chronyd ran (nodes: {})", r.nodes.trim().replace('\n', "; ")));
         }
         let verdict = if c.skipped() && d.is_empty() {
             "skip"
-        } else if second == Impl::Rust && c_only && d.is_empty() {
-            "same (C servers only)"
         } else if d.is_empty() {
             "same"
         } else {
@@ -437,8 +438,8 @@ fn check(second: Impl) {
 }
 
 /// The baseline: two C runs of every scenario come out the same, which is what makes
-/// the comparison with Rust meaningful. (139-nts needs gnutls's certtool and
-/// 152-maxtxbuffers a debug build; they skip.)
+/// the comparison with Rust meaningful. (152-maxtxbuffers needs a debug build;
+/// it skips.)
 #[test]
 fn scenarios_are_deterministic() {
     check(Impl::C);

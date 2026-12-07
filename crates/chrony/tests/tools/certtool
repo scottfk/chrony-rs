@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+#
+# A stand-in for GnuTLS's certtool (which a gnutls built without USE=tools
+# doesn't have) in the simulated scenarios, doing what they ask of it with
+# openssl, deterministically: the C and the Rust runs of a scenario must get the
+# same keys and certificates.
+#
+#   certtool --help
+#   certtool --generate-privkey --key-type=ed25519 --outfile KEY
+#       an Ed25519 key whose seed is the SHA-256 of KEY's file name
+#   certtool --generate-self-signed --load-privkey KEY --template CFG --outfile CRT
+#       a self-signed certificate of KEY with the template's cn, dns_name,
+#       ip_address, serial, activation_date and expiration_date (signing_key and
+#       encryption_key are its key usage, as certtool's)
+
+set -e
+
+die() {
+	echo "certtool: $*" >&2
+	exit 1
+}
+
+op="" key_type="" outfile="" privkey="" template=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--help) echo "certtool stand-in for the chrony-rs simulations"; exit 0;;
+		--generate-privkey|--generate-self-signed) op=$1;;
+		--key-type=*) key_type=${1#--key-type=};;
+		--outfile) outfile=$2; shift;;
+		--load-privkey) privkey=$2; shift;;
+		--template) template=$2; shift;;
+		*) die "unsupported argument $1";;
+	esac
+	shift
+done
+[ -n "$outfile" ] || die "no --outfile"
+
+case "$op" in
+	--generate-privkey)
+		[ "$key_type" = ed25519 ] || die "unsupported key type $key_type"
+		seed=$(printf '%s' "$(basename "$outfile")" | sha256sum | cut -c1-64)
+		# PKCS#8 of an Ed25519 key (RFC 8410): the prefix, then the seed
+		{
+			echo "-----BEGIN PRIVATE KEY-----"
+			printf '%s' "302e020100300506032b657004220420$seed" | xxd -r -p | base64 -w 64
+			echo "-----END PRIVATE KEY-----"
+		} > "$outfile"
+		;;
+	--generate-self-signed)
+		[ -r "$privkey" ] || die "no key $privkey"
+		[ -r "$template" ] || die "no template $template"
+		field() {
+			sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([^\"]*\)\"\{0,1\}[[:space:]]*$/\1/p" \
+				"$template" | head -n 1
+		}
+		cn=$(field cn) dns=$(field dns_name) ip=$(field ip_address) serial=$(field serial)
+		not_before=$(date -u -d "$(field activation_date)" +%Y%m%d%H%M%SZ)
+		not_after=$(date -u -d "$(field expiration_date)" +%Y%m%d%H%M%SZ)
+		usage=""
+		grep -q '^[[:space:]]*signing_key' "$template" && usage+=",digitalSignature"
+		grep -q '^[[:space:]]*encryption_key' "$template" && usage+=",keyEncipherment"
+		san=""
+		[ -n "$dns" ] && san+=",DNS:$dns"
+		[ -n "$ip" ] && san+=",IP:$ip"
+		cfg=$(mktemp)
+		trap 'rm -f "$cfg"' EXIT
+		{
+			echo "[req]"
+			echo "distinguished_name = dn"
+			echo "x509_extensions = ext"
+			echo "prompt = no"
+			echo "[dn]"
+			echo "CN = $cn"
+			echo "[ext]"
+			echo "basicConstraints = critical,CA:FALSE"
+			[ -n "$usage" ] && echo "keyUsage = critical${usage}"
+			[ -n "$san" ] && echo "subjectAltName = ${san#,}"
+			echo "subjectKeyIdentifier = hash"
+		} > "$cfg"
+		openssl req -x509 -new -config "$cfg" -key "$privkey" -set_serial "$((10#${serial:-1}))" \
+			-not_before "$not_before" -not_after "$not_after" -out "$outfile" 2> /dev/null
+		;;
+	*)
+		die "unsupported operation"
+		;;
+esac

@@ -28,8 +28,7 @@ pub const DEFAULT_COMMAND_SOCKET: &[u8] = b"/run/chrony/chronyd.sock";
 pub const NTP_PORT: i32 = 123;
 /// `DEFAULT_CANDM_PORT`.
 pub const DEFAULT_CANDM_PORT: i32 = 323;
-/// `NKE_PORT`.
-pub const NKE_PORT: i32 = 4460;
+use crate::nts_ke::NKE_PORT;
 
 // candm.h request codes the `opencommands` directive names.
 pub const REQ_N_SOURCES: i32 = 14;
@@ -455,6 +454,17 @@ thread_local! {
 }
 
 /// Run `f` on the configuration.
+/// `CNF_GetBindAddress()` / `CNF_GetBindAcquisitionAddress()`.
+pub fn get_bind_address(family: u16, acquisition: bool) -> IpAddr {
+    with(|c| match (family, acquisition) {
+        (IPADDR_INET4, false) => c.bind_address4,
+        (IPADDR_INET6, false) => c.bind_address6,
+        (IPADDR_INET4, true) => c.bind_acq_address4,
+        (IPADDR_INET6, true) => c.bind_acq_address6,
+        _ => IpAddr::unspec(),
+    })
+}
+
 pub fn with<R>(f: impl FnOnce(&mut Config) -> R) -> R {
     CONF.with(|c| f(&mut c.borrow_mut()))
 }
