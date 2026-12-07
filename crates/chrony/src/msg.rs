@@ -78,3 +78,27 @@ pub fn cut(mut m: Vec<u8>, size: usize) -> Vec<u8> {
     m.truncate(size.saturating_sub(1));
     m
 }
+
+/// `%Ns` (`width` > 0, right-justified) or `%-Ns` (`width` < 0, left-justified).
+pub fn pad(s: &[u8], width: i32) -> Vec<u8> {
+    let w = width.unsigned_abs() as usize;
+    let mut v = Vec::with_capacity(w.max(s.len()));
+    if width < 0 {
+        v.extend_from_slice(s);
+        v.resize(w.max(s.len()), b' ');
+    } else {
+        v.resize(w.saturating_sub(s.len()), b' ');
+        v.extend_from_slice(s);
+    }
+    v
+}
+
+/// `%Nd`: an integer right-justified in `width`.
+pub fn d(x: i64, width: usize) -> Vec<u8> {
+    format!("{x:>width$}").into_bytes()
+}
+
+/// `%x`.
+pub fn x(v: u32) -> Vec<u8> {
+    format!("{v:x}").into_bytes()
+}

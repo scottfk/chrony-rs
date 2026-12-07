@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+#
+# Requests of every mode, version and length a server may get, and what it
+# answers (or doesn't).
+
+. ./test.common
+. ./script.common
+
+test_start "NTP requests: modes, versions, lengths"
+
+limit=200
+
+run_script requests "" "
+echo v4 client
+new 23
+tx now
+send
+echo v4 client, zero transmit timestamp
+new 23
+send
+echo v3, v2 clients
+new 1b
+tx now
+send
+new 13
+tx now
+send
+echo v1 mode 0 from a client port, then from port 123
+new 08
+tx now
+send
+bind 123
+send
+bind 0
+echo v1 mode 3
+new 0b
+tx now
+send
+echo versions 0, 5, 6, 7
+new 03
+tx now
+send
+new 2b
+send
+new 33
+send
+new 3b
+send
+echo modes 0 (v4), 1, 2, 4, 5, 6, 7
+new 20
+tx now
+send
+new 21
+send
+new 22
+send
+new 24
+send
+new 25
+send
+new 26
+send
+new 27
+send
+echo leap bits and fields of the request
+new e3 16 11 e0
+tx now
+send
+new 63 0 e9 7f
+tx now
+send
+echo lengths: 47, 49, 50, 51, 52, 60, 68, 72, 76
+new 23
+tx now
+trunc 47
+send
+trunc 49
+send
+trunc 50
+send
+trunc 51
+send
+trunc 52
+send
+trunc 60
+send
+trunc 68
+send
+trunc 72
+send
+trunc 76
+send
+echo long packets: 1024 and 1100 bytes of zeros
+trunc 1024
+send
+trunc 1100
+send
+echo identical requests
+new 23
+tx 0123456789abcdef
+send 3
+echo origin with the low bit and receive equal to transmit
+new 23
+org 0123456789abcdef
+rx 0123456789abcdee
+tx 0123456789abcdee
+send
+" || test_fail
+
+test_pass

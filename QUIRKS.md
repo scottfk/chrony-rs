@@ -32,6 +32,15 @@ means it's surprising and user-visible; **low** means it's cosmetic or hard to h
   except for INT_MIN, where the folded form gives 1288490112 minutes rather than
   1288490208. The port computes what the reference binary does.
 
+## chronyd
+
+- **The NTP `ratelimit kod` value also applies to NTS-KE and command rate limiting**
+  (low; `clientlog.c`, `CLG_Initialise()`). `krate` is set only by
+  `CNF_GetNTPRateLimit()`, but the loop clamps it into `kod_rate[]` for every enabled
+  service, so with `ratelimit kod 2` and `cmdratelimit` (or `ntsratelimit`), command and
+  NTS-KE requests over the limit are also answered `CLG_KOD` in 1 of 4 drops, which their
+  callers treat as a drop that isn't counted in the drop statistics.
+
 ## Where the port differs
 
 - **No fused multiply-add.** Hydra's C chronyd is built with `-O3 -march=native`, and GCC

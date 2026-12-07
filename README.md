@@ -32,12 +32,16 @@ network-facing C on hydra after the kernel, and the reason for this port.
 
 ## Status
 
-Phase 1 of 8 (groundwork) is done (2026-12-06): the configuration parser, the keys
-file, logging and the support modules are ported, and `chronyd -p` (print the
-configuration) works. Nothing else of the daemon runs yet: other command lines exit
-with a message. Phase 2 (`chronyc`) is done (2026-12-06): `chronyc` is complete, every
-command and report, and checked against C's `chronyc` through a scripted stand-in for
-the daemon's command socket. The plan and its status live in the [roadmap](#roadmap)
+Phases 1 to 3 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
+parser, the keys file, logging and the support modules, with `chronyd -p` (print the
+configuration). Phase 2 (`chronyc`, 2026-12-06) is complete, every command and report,
+checked against C's `chronyc` through a scripted stand-in for the daemon's command
+socket. Phase 3 (a stratum-1 server, 2026-12-07): `chronyd` runs as a server without
+sources, the way chrony's simulation scenarios run theirs. In all 62 scenarios with such
+a server, Rust's gives the C clients the same packets, logs and `chronyc` output as C's,
+and so it does to a scripted node's hostile packets, MACs, extension fields and remote
+commands. Configuring sources, refclocks, the RTC driver, `tempcomp` or an NTS server
+still exits with a "not supported yet" message until its phase. The plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
@@ -53,7 +57,7 @@ nts phc readline refclock rtc seccomp sechash -debug -libtomcrypt -nss -pps -sam
 Hydra's CFLAGS include `-march=native`, so GCC turns many `a*b+c` expressions into fused
 multiply-add instructions (124 in `chronyd`), which round once instead of twice. Rust
 never does this. With a fixed random seed, chrony's simulation scenarios are
-deterministic run to run, and 9 of the 73 produce different logs with and without FMA:
+deterministic run to run, and 9 of the 70 produce different logs with and without FMA:
 the last-bit differences feed back through the regression and the clock loop.
 
 Decision (2026-12-06): chrony-rs follows the C source's arithmetic, with no FMA, and the
@@ -86,10 +90,12 @@ Three tiers, each running the C reference and the port side by side:
 
 - **Simulation** with [clknetsim](https://github.com/mlichvar/clknetsim) (pinned in
   `tools/CLKNETSIM_COMMIT`), an LD_PRELOAD library that simulates clocks and a network,
-  so a whole NTP network runs deterministically in a fraction of a second. chrony's 73
-  `test/simulation` scenarios run with both `chronyd`s and the same seeds, and their
-  logs, statistics and `chronyc` output are compared byte for byte, along with new
-  scenarios.
+  so a whole NTP network runs deterministically in a fraction of a second. chrony's 70
+  `test/simulation` scenarios run unchanged with the same seeds, once with C's
+  `chronyd` and once with Rust's in some of the nodes, and their logs, statistics,
+  `chronyc` output and every node's packets are compared byte for byte
+  (`tests/diff_sim.rs`); two C runs agree in all of them but the two that skip in
+  hydra's build (139-nts needs gnutls's `certtool`, 152-maxtxbuffers a debug build).
 - **Namespaces on the host:** a private user, network and mount namespace with fake NTP
   and NTS-KE servers and clients that send scripted and hostile packets, for parsing,
   authentication, rate limiting, cmdmon over the Unix socket and UDP, config and keys
@@ -118,14 +124,31 @@ Three tiers, each running the C reference and the port side by side:
    carried over) on a corpus in six time zones and 20,000 random token sequences. The
    daemon's side of cmdmon (`cmdmon.c`) mostly reports and steers the modules of phases
    3 to 6, so it lands with them, tested with C's `chronyc` against both `chronyd`s.
-3. **NTP packets:** parsing, symmetric-key authentication (MAC lengths, `sechash`
-   hashes), extension fields, interleaved mode, server mode, client logging and rate
-   limiting.
-4. **Sources:** sample filtering, regression, source statistics, selection and
-   combining, source states; the clknetsim runner, and the scenarios start to pass.
-5. **Clock:** the `sys_linux`/`adjtimex` discipline, steps, `makestep`, leap seconds,
-   smoothing, temperature compensation, `rtcsync` and the RTC driver, drift file,
-   statistics logs; `cmdmon.c` complete.
+3. **A stratum-1 server** (*done*, PR #4): `chronyd` running with `local stratum 1`
+   and no sources, as chrony's simulation scenarios run their servers. The daemon's
+   frame (`main.c`, `sched.c`, `local.c`, the `sys_linux`/`sys_timex`/`sys_generic`/
+   `sys_null` clock drivers, `reference.c` with `leapdb`, `smooth.c`), `socket.c`,
+   `ntp_io` with kernel and HW timestamps (with `hwclock`, `regress` and `quantiles`),
+   and the server side of NTP: parsing, symmetric-key authentication (MAC lengths,
+   `sechash` hashes), extension fields, interleaved mode, client logging, rate limiting
+   and KoD, access restrictions; `cmdmon.c`'s sockets, access and rate limiting and
+   every request (those about sources answer as C does with none); `manual.c`. Tested
+   with the clknetsim runner (`tests/diff_sim.rs`, with `tests/tools/strace-sim.c`
+   choosing each node's `chronyd`): the scenarios run with Rust's servers and C's
+   clients, whose logs, statistics and `chronyc` output must not change, and with each
+   server's packets compared through clknetsim's pcap dumps; 62 of 68 scenarios have
+   such a server, and C against C is the baseline. A scripted clknetsim node
+   (`tests/tools/ntp-script.c`, scenarios `tests/sim/901`-`906`) sends what the
+   scenarios don't: hostile and malformed packets, MACs of every kind, extension
+   fields, interleaved sequences, rate limiting, access restrictions and every remote
+   command. The daemon's life cycle (`tests/diff_chronyd.rs`) is compared outside the
+   simulation. A mutation check (23 deliberate bugs) is caught except where the code
+   can't be reached without sources or NTS. The seccomp filter waits for phase 7.
+4. **Sources and the client side:** `ntp_core.c`'s client, peer and broadcast modes,
+   `ntp_sources.c`, sample filtering, regression, source statistics, selection and
+   combining, source states; the scenarios run with every node Rust's.
+5. **Clock:** steps, `makestep`, leap seconds, temperature compensation, `rtcsync` and
+   the RTC driver, drift file, statistics logs; `cmdmon.c` complete.
 6. **Refclocks and hardware timestamping:** SHM, SOCK, PHC and RTC refclocks (PPS is off
    in hydra's build), `hwtimestamp`.
 7. **NTS, privileges and hostile input:** NTS-KE client and server over GnuTLS,

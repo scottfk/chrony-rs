@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+#
+# NTP access restrictions, and the command protocol on the UDP socket from a
+# remote host: every command number, malformed packets, versions, lengths,
+# open commands and the command rate limit.
+
+. ./test.common
+. ./script.common
+
+test_start "NTP access and remote commands"
+
+limit=400
+
+ntp="
+echo an NTP request
+new 23
+tx now
+send
+"
+
+run_script deny "deny 192.168.123.2" "$ntp" || test_fail
+run_script denynet "deny 192.168.123.0/24
+allow 192.168.123.2" "$ntp" || test_fail
+run_script denyall "allow 192.168.123.2
+denyall 192.168.0.0/16" "$ntp" || test_fail
+run_script allowsub "deny
+allow 192.168.123.0/30" "$ntp" || test_fail
+
+# A command request: header (version, type, command, sequence), DATA (hex) and
+# zeros up to LENGTH bytes
+cmd() {
+	local version=$1 type=$2 command=$3 length=$4 data=${5:-}
+	echo "new $version"
+	echo "trunc 0"
+	printf 'raw %02x%02x0000%04x0000%08x0000000000000000\n' \
+		$version $type $command $command
+	[ -n "$data" ] && echo "raw $data"
+	[ $length -gt $[20 + ${#data} / 2] ] && printf 'raw %0*d\n' $[($length - 20 - ${#data} / 2) * 2] 0
+	[ $length -lt 20 ] && echo "trunc $length"
+	echo "send"
+}
+
+cmds="to 192.168.123.1 323
+timeout 0.5
+echo every command number
+$(for c in $(seq 0 79); do cmd 6 1 $c 512; echo "wait 0.2"; done)
+wait 10
+echo lengths 1, 19, 20, 27, 28, 100 (tracking) and 1100 (tracking)
+$(for l in 1 19 20 27 28 100 1100; do cmd 6 1 33 $l; echo "wait 0.2"; done)
+echo add source, too short for its data
+$(cmd 6 1 75 100)
+wait 0.2
+echo versions 4, 5, 7, types 0, 2, reserved bytes
+$(cmd 4 1 33 512)
+$(cmd 5 1 33 512)
+$(cmd 7 1 33 512)
+$(cmd 6 0 33 512)
+$(cmd 6 2 33 512)
+new 6
+trunc 0
+raw 0601000100210000000000210000000000000000
+raw $(printf '%0984d' 0)
+send
+echo a burst of tracking requests
+$(cmd 6 1 33 512)
+send 30 0.01
+"
+
+# Client access reports: first index, clients, minimum hits, reset
+clients="timeout 0.5
+echo NTP and command hits, then reports of 0, 1, 8 and 9 clients from indices 0 and 1
+new 23
+tx now
+send 3 1
+to 192.168.123.1 323
+$(for r in 00000000000000000000000000000000 00000000000000010000000000000000 00000000000000080000000000000000 00000000000000090000000000000000 00000001000000080000000000000000 00000000000000080000000400000000 00000000000000080000000000000001 00000000000000080000000000000000; do cmd 6 1 68 600 $r; echo "wait 1"; done)
+echo server statistics
+$(cmd 6 1 54 512)
+"
+
+run_script clients "opencommands clients serverstats" "$clients" || test_fail
+run_script clients-noclientlog "opencommands clients serverstats
+noclientlog" "$clients" || test_fail
+run_script cmdmon "" "$cmds" || test_fail
+run_script opencommands "opencommands tracking serverstats" "$cmds" || test_fail
+run_script cmddeny "cmddeny 192.168.123.2" "$cmds" || test_fail
+run_script cmdratelimit "cmdratelimit interval -4 burst 2 leak 1
+ratelimit interval 1 burst 1" "$cmds" || test_fail
+
+test_pass

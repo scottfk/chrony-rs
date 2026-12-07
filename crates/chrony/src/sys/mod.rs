@@ -6,6 +6,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_long, c_uint, c_ulong, c_void};
 
+pub mod linux_ts;
 pub mod nettle;
 
 pub use libc::{gid_t, mode_t, uid_t};
@@ -126,6 +127,29 @@ impl File {
     pub fn read(self, buf: &mut [u8]) -> usize {
         // SAFETY: buf is valid for buf.len() bytes; self is a live stream.
         unsafe { libc::fread(buf.as_mut_ptr().cast(), 1, buf.len(), self.0) }
+    }
+
+    /// `feof(f)`.
+    pub fn eof(self) -> bool {
+        // SAFETY: self is a live stream.
+        unsafe { libc::feof(self.0) != 0 }
+    }
+
+    /// `fscanf(f, "%lf%lf", ...)`: the number of conversions and the values (those
+    /// not converted keep theirs).
+    pub fn scan_two_doubles(self, v: (f64, f64)) -> (c_int, (f64, f64)) {
+        let (mut a, mut b) = v;
+        // SAFETY: the format takes two double pointers; self is a live stream.
+        let n = unsafe { libc::fscanf(self.0, c"%lf%lf".as_ptr(), &mut a as *mut f64, &mut b as *mut f64) };
+        (n, (a, b))
+    }
+
+    /// `fscanf(f, "%d", ...)`.
+    pub fn scan_int(self) -> Option<c_int> {
+        let mut a: c_int = 0;
+        // SAFETY: the format takes an int pointer; self is a live stream.
+        let n = unsafe { libc::fscanf(self.0, c"%d".as_ptr(), &mut a as *mut c_int) };
+        (n == 1).then_some(a)
     }
 
     /// `fclose(f)`.
@@ -335,6 +359,154 @@ pub fn getuid() -> uid_t {
 pub fn time() -> i64 {
     // SAFETY: a null argument is allowed.
     unsafe { libc::time(std::ptr::null_mut()) }
+}
+
+/// `clock_gettime(clock)`: `(tv_sec, tv_nsec)`, or the errno.
+pub fn clock_gettime(clock: libc::clockid_t) -> Result<(i64, i64), c_int> {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: ts is a valid timespec to fill.
+    if unsafe { libc::clock_gettime(clock, &mut ts) } < 0 {
+        return Err(errno());
+    }
+    Ok((ts.tv_sec, ts.tv_nsec))
+}
+
+pub use libc::{CLOCK_MONOTONIC_RAW, CLOCK_REALTIME};
+/// `clock_settime(clock, ts)`: the errno on failure.
+pub fn clock_settime(clock: libc::clockid_t, tv_sec: i64, tv_nsec: i64) -> Result<(), c_int> {
+    let ts = libc::timespec { tv_sec, tv_nsec };
+    // SAFETY: ts is a valid timespec.
+    if unsafe { libc::clock_settime(clock, &ts) } < 0 {
+        return Err(errno());
+    }
+    Ok(())
+}
+
+pub use libc::timex;
+
+/// A zeroed `struct timex`. (C leaves the fields it doesn't set uninitialized; the
+/// kernel reads only those its modes select.)
+pub fn timex_zeroed() -> timex {
+    // SAFETY: struct timex is plain integers.
+    unsafe { std::mem::zeroed() }
+}
+
+/// `adjtimex(txc)`: the state and errno.
+pub fn adjtimex(txc: &mut timex) -> (c_int, c_int) {
+    // SAFETY: txc is a valid struct timex.
+    let r = unsafe { libc::adjtimex(txc) };
+    (r, errno())
+}
+
+/// `sysconf(_SC_CLK_TCK)`.
+pub fn sysconf_clk_tck() -> c_long {
+    // SAFETY: no preconditions.
+    unsafe { libc::sysconf(libc::_SC_CLK_TCK) }
+}
+
+/// `uname()`'s release, or `None` if it fails.
+pub fn uname_release() -> Option<Vec<u8>> {
+    // SAFETY: utsname is plain bytes.
+    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+    // SAFETY: u is a valid utsname.
+    if unsafe { libc::uname(&mut u) } < 0 {
+        return None;
+    }
+    // SAFETY: uname NUL-terminates the fields.
+    unsafe { bytes(u.release.as_ptr()) }
+}
+
+/// `sscanf(s, "%d.%d.%d", ...)`: the number of conversions and the values (those
+/// not converted keep theirs).
+pub fn scan_version(s: &[u8], v: (c_int, c_int, c_int)) -> (c_int, (c_int, c_int, c_int)) {
+    let c = cstring(s);
+    let (mut a, mut b, mut d) = v;
+    // SAFETY: the format takes three int pointers.
+    let n = unsafe { libc::sscanf(c.as_ptr(), c"%d.%d.%d".as_ptr(), &mut a, &mut b, &mut d) };
+    (n, (a, b, d))
+}
+
+// --- select() ---
+
+/// An `fd_set`.
+#[derive(Clone, Copy)]
+pub struct FdSet(libc::fd_set);
+
+impl FdSet {
+    /// `FD_ZERO()`.
+    pub fn new() -> FdSet {
+        // SAFETY: an fd_set is plain bits; FD_ZERO then clears it.
+        let mut s: libc::fd_set = unsafe { std::mem::zeroed() };
+        // SAFETY: s is a valid fd_set.
+        unsafe { libc::FD_ZERO(&mut s) };
+        FdSet(s)
+    }
+
+    /// `FD_SET()`; `fd` is below `FD_SETSIZE`.
+    pub fn set(&mut self, fd: c_int) {
+        assert!((0..libc::FD_SETSIZE as c_int).contains(&fd));
+        // SAFETY: fd is in range.
+        unsafe { libc::FD_SET(fd, &mut self.0) };
+    }
+
+    /// `FD_CLR()`.
+    pub fn clear(&mut self, fd: c_int) {
+        assert!((0..libc::FD_SETSIZE as c_int).contains(&fd));
+        // SAFETY: fd is in range.
+        unsafe { libc::FD_CLR(fd, &mut self.0) };
+    }
+
+    /// `FD_ISSET()`.
+    pub fn is_set(&self, fd: c_int) -> bool {
+        assert!((0..libc::FD_SETSIZE as c_int).contains(&fd));
+        // SAFETY: fd is in range.
+        unsafe { libc::FD_ISSET(fd, &self.0) }
+    }
+}
+
+impl std::fmt::Debug for FdSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FdSet")
+    }
+}
+
+impl Default for FdSet {
+    fn default() -> FdSet {
+        FdSet::new()
+    }
+}
+
+/// `FD_SETSIZE`.
+pub const FD_SETSIZE: c_int = libc::FD_SETSIZE as c_int;
+
+/// `select()`: the status and errno. A timeout is `(tv_sec, tv_usec)`, updated with
+/// what Linux leaves in it.
+pub fn select(
+    nfds: c_int,
+    rd: Option<&mut FdSet>,
+    wr: Option<&mut FdSet>,
+    ex: Option<&mut FdSet>,
+    timeout: Option<&mut (i64, i64)>,
+) -> (c_int, c_int) {
+    fn p(s: Option<&mut FdSet>) -> *mut libc::fd_set {
+        s.map_or(std::ptr::null_mut(), |s| &mut s.0)
+    }
+    let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
+    let ptv = match &timeout {
+        Some(t) => {
+            tv.tv_sec = t.0;
+            tv.tv_usec = t.1;
+            &mut tv as *mut libc::timeval
+        }
+        None => std::ptr::null_mut(),
+    };
+    // SAFETY: the sets are null or valid fd_sets, ptv null or a valid timeval.
+    let r = unsafe { libc::select(nfds, p(rd), p(wr), p(ex), ptv) };
+    let e = errno();
+    if let Some(t) = timeout {
+        *t = (tv.tv_sec, tv.tv_usec);
+    }
+    (r, e)
 }
 
 /// `strftime(buf, size, fmt, gmtime(&t))`, or `None` if `gmtime()` fails. The result
@@ -775,4 +947,347 @@ pub fn qsort_by_u32(items: &[(u32, usize)]) -> Vec<usize> {
 pub fn getrandom_nonblock(buf: &mut [u8]) -> isize {
     // SAFETY: buf is valid for buf.len() bytes.
     unsafe { libc::getrandom(buf.as_mut_ptr().cast(), buf.len(), libc::GRND_NONBLOCK) }
+}
+
+// --- libcap ---
+
+#[link(name = "cap")]
+unsafe extern "C" {
+    fn cap_get_bound(cap: c_int) -> c_int;
+    fn cap_from_text(text: *const c_char) -> *mut c_void;
+    fn cap_set_proc(cap: *mut c_void) -> c_int;
+    fn cap_free(p: *mut c_void) -> c_int;
+}
+
+/// `CAP_SYS_TIME`.
+pub const CAP_SYS_TIME: c_int = 25;
+
+/// libcap's `cap_get_bound(cap)`.
+pub fn cap_bound(cap: c_int) -> c_int {
+    // SAFETY: no preconditions.
+    unsafe { cap_get_bound(cap) }
+}
+
+/// Why setting capabilities failed.
+#[derive(Debug)]
+pub enum CapError {
+    FromText,
+    SetProc,
+}
+
+/// `cap_set_proc(cap_from_text(text))`, freeing the capability state.
+pub fn cap_set_proc_from_text(text: &[u8]) -> Result<(), CapError> {
+    let t = cstring(text);
+    // SAFETY: t is a valid C string.
+    let cap = unsafe { cap_from_text(t.as_ptr()) };
+    if cap.is_null() {
+        return Err(CapError::FromText);
+    }
+    // SAFETY: cap came from cap_from_text.
+    let r = unsafe { cap_set_proc(cap) };
+    if r != 0 {
+        return Err(CapError::SetProc);
+    }
+    // SAFETY: as above; C frees it only on success (it exits otherwise).
+    unsafe { cap_free(cap) };
+    Ok(())
+}
+
+/// `prctl(PR_SET_KEEPCAPS, 1)`: false on failure.
+pub fn prctl_set_keepcaps() -> bool {
+    // SAFETY: no pointers involved.
+    unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1 as c_ulong) == 0 }
+}
+
+// --- Scheduling and memory ---
+
+/// `SYS_Posix_SetScheduler()`'s calls: SCHED_FIFO at the priority clamped to the
+/// range; the priority set, or `Err` if `pthread_setschedparam()` fails.
+#[allow(clippy::result_unit_err)]
+pub fn set_fifo_scheduler(priority: c_int) -> Result<c_int, ()> {
+    // SAFETY: no pointers but the local sched_param.
+    unsafe {
+        let mut sched: libc::sched_param = std::mem::zeroed();
+        sched.sched_priority = priority;
+        let pmax = libc::sched_get_priority_max(libc::SCHED_FIFO);
+        let pmin = libc::sched_get_priority_min(libc::SCHED_FIFO);
+        if priority > pmax {
+            sched.sched_priority = pmax;
+        } else if priority < pmin {
+            sched.sched_priority = pmin;
+        }
+        if libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &sched) < 0 {
+            return Err(());
+        }
+        Ok(sched.sched_priority)
+    }
+}
+
+/// `setrlimit(RLIMIT_MEMLOCK, infinity)`: false on failure.
+pub fn setrlimit_memlock_infinity() -> bool {
+    let rlim = libc::rlimit { rlim_cur: libc::RLIM_INFINITY, rlim_max: libc::RLIM_INFINITY };
+    // SAFETY: rlim is valid.
+    unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) >= 0 }
+}
+
+/// `mlockall(MCL_CURRENT|MCL_FUTURE)`: false on failure.
+pub fn mlockall() -> bool {
+    // SAFETY: no preconditions.
+    unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) >= 0 }
+}
+
+// --- Time zones ---
+
+/// `struct tm`'s fields chrony uses.
+#[derive(Debug, Clone, Copy)]
+pub struct Tm(libc::tm);
+
+impl Tm {
+    pub fn sec(&self) -> c_int {
+        self.0.tm_sec
+    }
+    pub fn mon(&self) -> c_int {
+        self.0.tm_mon
+    }
+    pub fn mday(&self) -> c_int {
+        self.0.tm_mday
+    }
+    pub fn set_hms(&mut self, h: c_int, m: c_int, s: c_int) {
+        self.0.tm_hour = h;
+        self.0.tm_min = m;
+        self.0.tm_sec = s;
+    }
+}
+
+/// `gmtime(&t)`, copied.
+pub fn gmtime(t: i64) -> Option<Tm> {
+    // SAFETY: gmtime returns null or its static struct, copied at once.
+    let p = unsafe { libc::gmtime(&t) };
+    if p.is_null() {
+        None
+    } else {
+        // SAFETY: p is valid.
+        Some(Tm(unsafe { *p }))
+    }
+}
+
+/// `mktime(tm)`, normalizing `tm`.
+pub fn mktime(tm: &mut Tm) -> i64 {
+    // SAFETY: tm is a valid struct tm.
+    unsafe { libc::mktime(&mut tm.0) }
+}
+
+/// `getenv(name)`.
+pub fn getenv(name: &CStr) -> Option<Vec<u8>> {
+    // SAFETY: the result is null or a string, copied before the environment changes.
+    unsafe { bytes(libc::getenv(name.as_ptr())) }
+}
+
+/// `setenv(name, value, 1)`.
+pub fn setenv(name: &CStr, value: &[u8]) {
+    let v = cstring(value);
+    // SAFETY: valid C strings; chronyd is single-threaded.
+    unsafe { libc::setenv(name.as_ptr(), v.as_ptr(), 1) };
+}
+
+/// `unsetenv(name)`.
+pub fn unsetenv(name: &CStr) {
+    // SAFETY: a valid C string; chronyd is single-threaded.
+    unsafe { libc::unsetenv(name.as_ptr()) };
+}
+
+unsafe extern "C" {
+    fn tzset();
+}
+
+/// `tzset()`.
+pub fn tz_set() {
+    // SAFETY: no preconditions.
+    unsafe { tzset() };
+}
+
+/// `sscanf(s, "%" SCNd64, ...)`.
+pub fn scan_i64(s: &[u8]) -> Option<i64> {
+    let c = cstring(s);
+    let mut a: i64 = 0;
+    // SAFETY: the format takes an int64_t (long) pointer.
+    let n = unsafe { libc::sscanf(c.as_ptr(), c"%ld".as_ptr(), &mut a as *mut i64) };
+    (n == 1).then_some(a)
+}
+
+/// `sscanf(s, "%" SCNd64 " %d", ...)`.
+pub fn scan_i64_int(s: &[u8]) -> Option<(i64, c_int)> {
+    let c = cstring(s);
+    let (mut a, mut b): (i64, c_int) = (0, 0);
+    // SAFETY: the format takes a long and an int pointer.
+    let n = unsafe { libc::sscanf(c.as_ptr(), c"%ld %d".as_ptr(), &mut a as *mut i64, &mut b as *mut c_int) };
+    (n == 2).then_some((a, b))
+}
+
+// --- Mail ---
+
+/// A stream from `popen()`.
+#[derive(Debug)]
+pub struct Pipe(*mut libc::FILE);
+
+impl Pipe {
+    /// `popen(command, "w")`.
+    pub fn open_write(command: &[u8]) -> Option<Pipe> {
+        let c = cstring(command);
+        // SAFETY: valid C strings.
+        let p = unsafe { libc::popen(c.as_ptr(), c"w".as_ptr()) };
+        (!p.is_null()).then_some(Pipe(p))
+    }
+
+    /// `fputs(s, p)`.
+    pub fn write(&self, s: &[u8]) {
+        // SAFETY: s is valid for its length; self.0 is a live stream.
+        unsafe { libc::fwrite(s.as_ptr().cast(), 1, s.len(), self.0) };
+    }
+
+    /// `pclose(p)`.
+    pub fn close(self) {
+        // SAFETY: self.0 came from popen and isn't used again.
+        unsafe { libc::pclose(self.0) };
+    }
+}
+
+/// `gethostname(buf, size)` into a buffer of `size` bytes, with the last byte set to
+/// NUL as chrony does: the name, or `None` on failure.
+pub fn gethostname(size: usize) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; size];
+    // SAFETY: buf has size bytes.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), size) } < 0 {
+        return None;
+    }
+    buf[size - 1] = 0;
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(size);
+    buf.truncate(end);
+    Some(buf)
+}
+
+/// `strftime(buf, size, fmt, localtime(&t))`: `None` if `localtime()` fails. What
+/// `strftime()` leaves in the buffer (nothing if it doesn't fit).
+pub fn localtime_strftime(t: i64, fmt: &[u8], size: usize) -> Option<Vec<u8>> {
+    let f = cstring(fmt);
+    // SAFETY: localtime returns null or its static struct, used at once.
+    let tm = unsafe { libc::localtime(&t) };
+    if tm.is_null() {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: buf has size bytes; tm is valid.
+    let n = unsafe { libc::strftime(buf.as_mut_ptr().cast(), size, f.as_ptr(), tm) };
+    buf.truncate(n);
+    Some(buf)
+}
+
+unsafe extern "C" {
+    #[link_name = "random"]
+    fn c_random() -> libc::c_long;
+    #[link_name = "srandom"]
+    fn c_srandom(seed: libc::c_uint);
+}
+
+/// glibc's `random()`, whose state the C code shares between its users.
+pub fn random() -> i64 {
+    // SAFETY: random() takes no arguments.
+    unsafe { c_random() as i64 }
+}
+
+/// glibc's `srandom()`.
+pub fn srandom(seed: u32) {
+    // SAFETY: srandom() takes no pointers.
+    unsafe { c_srandom(seed) }
+}
+
+/// `getifaddrs()`: the name of each entry, in order (an interface appears once per
+/// address), or `None` with errno set.
+pub fn getifaddrs_names() -> Option<Vec<Vec<u8>>> {
+    let mut ifaddr: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs() fills the pointer with a list freed below.
+    if unsafe { libc::getifaddrs(&mut ifaddr) } != 0 {
+        return None;
+    }
+    let mut names = Vec::new();
+    let mut ifa = ifaddr;
+    while !ifa.is_null() {
+        // SAFETY: a valid entry of the list, with a C string name.
+        unsafe {
+            names.push(CStr::from_ptr((*ifa).ifa_name).to_bytes().to_vec());
+            ifa = (*ifa).ifa_next;
+        }
+    }
+    // SAFETY: the list from getifaddrs().
+    unsafe { libc::freeifaddrs(ifaddr) };
+    Some(names)
+}
+
+// --- processes (main.c) ---
+
+pub fn geteuid() -> uid_t {
+    // SAFETY: geteuid() takes nothing.
+    unsafe { libc::geteuid() }
+}
+
+pub fn getpid() -> libc::pid_t {
+    // SAFETY: getpid() takes nothing.
+    unsafe { libc::getpid() }
+}
+
+/// `getsid(pid)`: its result.
+pub fn getsid(pid: libc::pid_t) -> libc::pid_t {
+    // SAFETY: getsid() takes a plain integer.
+    unsafe { libc::getsid(pid) }
+}
+
+/// `getpwnam(name)`: the user's UID and GID.
+pub fn getpwnam(name: &[u8]) -> Option<(uid_t, gid_t)> {
+    let n = cstring(name);
+    // SAFETY: n is a valid C string; the result is NULL or points to a static
+    // passwd entry, read at once.
+    unsafe {
+        let pw = libc::getpwnam(n.as_ptr());
+        if pw.is_null() { None } else { Some(((*pw).pw_uid, (*pw).pw_gid)) }
+    }
+}
+
+/// `pipe()`: the read and write ends.
+pub fn pipe() -> Result<(c_int, c_int), c_int> {
+    let mut fds = [0 as c_int; 2];
+    // SAFETY: fds has room for the two descriptors.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(errno());
+    }
+    Ok((fds[0], fds[1]))
+}
+
+/// `fork()`: its result.
+pub fn fork() -> libc::pid_t {
+    // SAFETY: chronyd is single-threaded when it forks.
+    unsafe { libc::fork() }
+}
+
+pub fn setsid() -> libc::pid_t {
+    // SAFETY: setsid() takes nothing.
+    unsafe { libc::setsid() }
+}
+
+/// `chdir(path)`: whether it succeeded.
+pub fn chdir(path: &[u8]) -> bool {
+    let p = cstring(path);
+    // SAFETY: p is a valid C string.
+    unsafe { libc::chdir(p.as_ptr()) >= 0 }
+}
+
+/// `waitpid(pid, NULL, 0)`.
+pub fn waitpid(pid: libc::pid_t) {
+    // SAFETY: a NULL status pointer is allowed.
+    unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+}
+
+/// `read(fd, buf, len)`: its result.
+pub fn read(fd: c_int, buf: &mut [u8]) -> isize {
+    // SAFETY: buf is valid for writes of its length.
+    unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) }
 }

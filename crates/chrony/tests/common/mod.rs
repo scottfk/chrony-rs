@@ -37,11 +37,11 @@ use std::time::{Duration, Instant};
 /// How long one run may take.
 const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 
-fn manifest_dir() -> PathBuf {
+pub fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn workspace_dir() -> PathBuf {
+pub fn workspace_dir() -> PathBuf {
     manifest_dir().join("../..").canonicalize().unwrap()
 }
 
@@ -79,6 +79,9 @@ const PROBE_OBJECTS: &[&str] = &[
     "cmac_nettle.o",
     "pktlength.o",
     "getdate.o",
+    "regress.o",
+    "quantiles.o",
+    "addrfilt.o",
 ];
 
 /// Build the C probe once (per test process) into target/difftest/.tools.

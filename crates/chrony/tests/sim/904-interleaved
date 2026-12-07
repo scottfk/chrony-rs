@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+#
+# The interleaved mode of the server: proper sequences, stale and reused
+# origin timestamps, v3 requests, and the server without client logging.
+
+. ./test.common
+. ./script.common
+
+test_start "NTP interleaved mode"
+
+limit=300
+
+script="
+echo a basic exchange, then interleaved requests
+new 23
+tx now
+send
+wait 2
+new 23
+org last-rx
+rx recv-time
+tx now
+send
+wait 2
+new 23
+org last-rx
+rx recv-time
+tx now
+send
+echo the same origin again (its timestamps are used up)
+wait 2
+rx recv-time
+tx now
+send
+echo an origin from two responses before
+new 23
+tx now
+send
+wait 1
+new 23
+org last-rx
+rx recv-time
+tx now
+send
+wait 1
+new 23
+org last-tx
+rx recv-time
+tx now
+send
+echo receive equal to transmit
+new 23
+tx now
+send
+wait 1
+new 23
+org last-rx
+rx 0123456789abcdef
+tx 0123456789abcdef
+send
+echo an origin with the low bit that the server never sent
+new 23
+org 0123456789abcdef
+rx recv-time
+tx now
+send
+echo interleaved in v3
+new 1b
+tx now
+send
+wait 1
+new 1b
+org last-rx
+rx recv-time
+tx now
+send
+wait 1
+new 1b
+org last-rx
+rx recv-time
+tx now
+send
+echo interleaved in symmetric mode
+new 21
+tx now
+send
+wait 1
+new 21
+org last-rx
+rx recv-time
+tx now
+send
+echo many clients' worth of timestamps
+new 23
+tx now
+send 40 0.5
+new 23
+org last-rx
+rx recv-time
+tx now
+send
+"
+
+run_script clientlog "" "$script" || test_fail
+run_script noclientlog "noclientlog" "$script" || test_fail
+run_script smallclientlog "clientloglimit 1" "$script" || test_fail
+
+test_pass

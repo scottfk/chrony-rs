@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+#
+# Symmetric-key MACs on requests: valid, truncated, wrong, unknown keys, crypto
+# NAKs, MS-SNTP, MACs with extension fields, and MAC lengths in each version.
+
+. ./test.common
+. ./script.common
+
+test_start "NTP authentication of requests"
+
+limit=200
+
+K1=6b5d3c6a2e4a74775e4f6f3b7a35453e
+K2=00112233445566778899aabbccddeeff01234567
+K3=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+K4=$K3$K3
+K5=2b7e151628aed2a6abf7158809cf4f3c
+
+cat > tmp/server.keys <<-EOF2
+1 MD5 HEX:$K1
+2 SHA1 HEX:$K2
+3 SHA256 HEX:$K3
+4 SHA512 HEX:$K4
+5 AES128 HEX:$K5
+6 MD5 ASCII:k]<j.Jtw^Oo;z5E>n
+7 MD5 HEX:0102
+EOF2
+
+ascii6=$(printf 'k]<j.Jtw^Oo;z5E>n' | od -An -tx1 | tr -d ' \n')
+
+run_script auth "keyfile tmp/server.keys" "
+echo v4 MD5, SHA1, SHA256 and SHA512 truncated to 20 bytes, AES128
+new 23
+tx now
+mac 1 MD5 $K1
+send
+new 23
+tx now
+mac 2 SHA1 $K2
+send
+new 23
+tx now
+mac 3 SHA256 $K3 20
+send
+new 23
+tx now
+mac 4 SHA512 $K4 20
+send
+new 23
+tx now
+mac 5 AES128 $K5
+send
+echo v4 ASCII key, short key
+new 23
+tx now
+mac 6 MD5 $ascii6
+send
+new 23
+tx now
+mac 7 MD5 0102
+send
+echo v3 full SHA256 and SHA512, and truncated
+new 1b
+tx now
+mac 3 SHA256 $K3
+send
+new 1b
+tx now
+mac 4 SHA512 $K4
+send
+new 1b
+tx now
+mac 4 SHA512 $K4 20
+send
+new 1b
+tx now
+mac 4 SHA512 $K4 32
+send
+echo v4 full SHA256 (parsed as an extension field)
+new 23
+tx now
+mac 3 SHA256 $K3
+send
+echo wrong digest, wrong key, unknown key, key 0
+new 23
+tx now
+mac 1 MD5 $K2
+send
+new 23
+tx now
+mac 2 MD5 $K1
+send
+new 23
+tx now
+mac 99 MD5 $K1
+send
+new 23
+tx now
+mac 0 MD5 $K1
+send
+echo MACs of 4, 8, 12, 16 and 28 bytes
+new 23
+tx now
+mac 1 MD5 $K1 0
+send
+new 23
+tx now
+mac 1 MD5 $K1 4
+send
+new 23
+tx now
+mac 1 MD5 $K1 8
+send
+new 23
+tx now
+mac 1 MD5 $K1 12
+send
+new 23
+tx now
+raw 00000001
+raw 00000000000000000000000000000000000000000000000000000000
+send
+echo crypto NAKs in v4 and v3
+new 23
+tx now
+raw 00000000
+send
+new 1b
+tx now
+raw 00000000
+send
+echo MS-SNTP and its extended authenticator
+new 1b
+tx now
+raw 0000000100000000000000000000000000000000
+send
+new 1b
+tx now
+raw 00000001
+raw 00000000
+raw 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+send
+echo MAC after an extension field, and its response
+new 23
+tx now
+ef 2000 0102030405060708090a0b0c
+mac 1 MD5 $K1
+send
+new 23
+tx now
+ef 010a 000000000000000000000000000000000000000000000000
+mac 2 SHA1 $K2
+send
+echo interleaved with a MAC
+new 23
+tx now
+mac 1 MD5 $K1
+send
+wait 1
+new 23
+org last-rx
+rx recv-time
+tx now
+mac 1 MD5 $K1
+send
+wait 1
+new 23
+org last-rx
+rx recv-time
+tx now
+mac 1 MD5 $K1
+send
+" || test_fail
+
+run_script nokeys "" "
+echo a MAC without a keyfile
+new 23
+tx now
+mac 1 MD5 $K1
+send
+" || test_fail
+
+test_pass

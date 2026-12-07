@@ -141,3 +141,60 @@ fn getdate_fuzz() {
     // A good share of them must parse, or the fuzz isn't reaching the actions.
     assert!(o.stdout.lines().filter(|l| *l != "-1").count() > 2000);
 }
+
+/// regress.c's regressions and medians and a quantiles.c instance on generated data
+/// (lines, noise, outliers, repeated x values, extra samples for the runs test).
+#[test]
+fn regress_and_quantiles() {
+    let cases: Vec<Case> = ["1", "7", "42", "1000003", "18446744073709551557"]
+        .iter()
+        .map(|seed| Case::new(&format!("regress_{seed}"), Prog::Probe).args(["regress", seed, "400"]))
+        .collect();
+    compare_all(&cases);
+}
+
+/// addrfilt.c's tables: random allow/deny (with and without their children) of
+/// IPv4 and IPv6 subnets of every prefix length, checked at random addresses near
+/// the subnets and for any allowed address.
+#[test]
+fn addrfilt_fuzz() {
+    let mut x: u64 = 0x2545f4914f6cdd1d;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut cases = Vec::new();
+    for round in 0..8 {
+        let mut script = String::new();
+        for _ in 0..400 {
+            let r = next();
+            let v6 = r % 3 == 0;
+            // Addresses from a small pool, so the subnets overlap
+            let a = (next() % 6) as u8;
+            let b = (next() % 4) as u8;
+            let addr =
+                if v6 { format!("2001:db8:{a}{b}::{}", next() % 3) } else { format!("10.{a}.{b}.{}", next() % 4) };
+            let bits = if v6 { next() % 131 } else { next() % 35 };
+            let line = match next() % 9 {
+                0 => format!("adf allow {addr} {bits}\n"),
+                1 => format!("adf allowall {addr} {bits}\n"),
+                2 => format!("adf deny {addr} {bits}\n"),
+                3 => format!("adf denyall {addr} {bits}\n"),
+                4 => format!(
+                    "adf {} any {}\n",
+                    ["allow", "deny", "allowall", "denyall"][(next() % 4) as usize],
+                    next() % 2
+                ),
+                5 => format!("adf any {}\n", [1, 2, 0, 3][(next() % 4) as usize]),
+                6 if next() % 20 == 0 => "adf reset\n".to_string(),
+                _ => format!("adf check {addr}\n"),
+            };
+            script.push_str(&line);
+        }
+        script.push_str("adf check 192.168.1.1\nadf check ::1\nadf allow bogus 8\nadf check bogus\n");
+        cases.push(Case::new(&format!("addrfilt_{round}"), Prog::Probe).arg("util").stdin(script.as_bytes()));
+    }
+    compare_all(&cases);
+}
