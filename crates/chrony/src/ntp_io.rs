@@ -2,7 +2,7 @@
 //! shared or separate client sockets, NTP-over-PTP sockets with their message
 //! wrapping, and the receiving and sending of packets.
 
-use crate::addressing::{IPADDR_INET4, IPADDR_INET6, IpAddr, IpSockAddr, LocalAddress};
+use crate::addressing::{IPADDR_INET4, IPADDR_INET6, IpSockAddr, LocalAddress};
 use crate::ntp::{NTP_HEADER_LENGTH, NTP_PACKET_SIZE, TimestampSource};
 use crate::ntp_core::LocalTimestamp;
 use crate::socket::{self, AddressType, Message};
@@ -85,17 +85,6 @@ fn st<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-/// `CNF_GetBindAddress()` / `CNF_GetBindAcquisitionAddress()`.
-fn bind_address(family: u16, acquisition: bool) -> IpAddr {
-    conf::with(|c| match (family, acquisition) {
-        (IPADDR_INET4, false) => c.bind_address4,
-        (IPADDR_INET6, false) => c.bind_address6,
-        (IPADDR_INET4, true) => c.bind_acq_address4,
-        (IPADDR_INET6, true) => c.bind_acq_address6,
-        _ => IpAddr::unspec(),
-    })
-}
-
 /// `open_socket()`.
 fn open_socket(family: u16, local_port: i32, client_only: bool, remote_addr: Option<&IpSockAddr>) -> i32 {
     let mut events = sched::FILE_INPUT;
@@ -105,9 +94,9 @@ fn open_socket(family: u16, local_port: i32, client_only: bool, remote_addr: Opt
     }
 
     let (ip_addr, iface) = if !client_only {
-        (bind_address(family, false), conf::with(|c| c.bind_ntp_iface.clone()))
+        (conf::get_bind_address(family, false), conf::with(|c| c.bind_ntp_iface.clone()))
     } else {
-        (bind_address(family, true), conf::with(|c| c.bind_acq_iface.clone()))
+        (conf::get_bind_address(family, true), conf::with(|c| c.bind_acq_iface.clone()))
     };
     let local_addr = IpSockAddr { ip_addr, port: local_port as u16 };
 

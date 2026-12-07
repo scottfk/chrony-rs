@@ -101,3 +101,215 @@ fn refclocks() {
         run("refclock-lock-polled", "refclock SHM 0 dpoll 5\nrefclock SHM 1 lock SHM0 maxlockage 4 rate 2"),
     ]);
 }
+
+/// An Ed25519 key and a self-signed certificate for `localhost` (2020 to 2040),
+/// from the deterministic certtool stand-in of the simulations.
+fn nts_key_and_cert() -> &'static (Vec<u8>, Vec<u8>) {
+    static FILES: std::sync::OnceLock<(Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| {
+        let dir = workspace_dir().join(format!("target/difftest/.nts.{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("cert.cfg"),
+            "cn = \"localhost\"\ndns_name = \"localhost\"\nip_address = \"127.0.0.1\"\nserial = 001\n\
+             activation_date = \"2020-01-01 00:00:00 UTC\"\nexpiration_date = \"2040-01-01 00:00:00 UTC\"\n\
+             signing_key\nencryption_key\n",
+        )
+        .unwrap();
+        let certtool = manifest_dir().join("tests/tools/certtool");
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new(&certtool).args(args).current_dir(&dir).status().unwrap();
+            assert!(status.success(), "certtool {args:?} failed");
+        };
+        run(&["--generate-privkey", "--key-type=ed25519", "--outfile", "server.key"]);
+        run(&[
+            "--generate-self-signed",
+            "--load-privkey",
+            "server.key",
+            "--template",
+            "cert.cfg",
+            "--outfile",
+            "server.crt",
+        ]);
+        let files = (std::fs::read(dir.join("server.key")).unwrap(), std::fs::read(dir.join("server.crt")).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        files
+    })
+}
+
+/// NTS at start-up: server certificates and keys (missing, unreadable, garbage,
+/// mismatched counts, world-readable), the server keys of `ntsdumpdir` (good, old
+/// format, and every way the file can be bad), a client's dumped cookies (loaded,
+/// then saved again on exit, or rejected), NTS with peers, and the system call
+/// filter levels (`-F`), with the privops helper resolving names at level 1.
+#[test]
+fn nts() {
+    let (key, cert) = nts_key_and_cert();
+    let run = |name: &str, conf: &str| chronyd(name, &format!("{CONF}{conf}\n")).args(["-x", "-d", "-t", "0"]);
+    let server = |name: &str, conf: &str| {
+        run(name, &format!("ntsserverkey @T@/server.key\nntsservercert @T@/server.crt\n{conf}"))
+            .file_mode("server.key", key, 0o600)
+            .file("server.crt", cert)
+    };
+    // The server keys file: its header, then four keys (ID, key, algorithm)
+    let keys = |header: &str, lines: &[&str]| {
+        format!("{header}{}", lines.iter().map(|l| format!("{l}\n")).collect::<String>())
+    };
+    let k = |id: &str, alg: u32| {
+        let len = if alg == 15 { 64 } else { 32 };
+        format!("{id} {} {alg}", "ab".repeat(len / 2))
+    };
+    let good_keys =
+        keys("NKS1\n100.0\n", &[&k("1A2B3C01", 15), &k("1A2B3C02", 15), &k("1A2B3C03", 30), &k("1A2B3C04", 15)]);
+    // Loaded (and saved as they are), or rejected (and random keys saved: the file
+    // isn't compared)
+    let loaded = |name: &str, contents: &str| {
+        server(name, "ntsdumpdir @T@/dump\nntsprocesses 0").file("dump/ntskeys", contents).check("dump/ntskeys")
+    };
+    let rejected =
+        |name: &str, contents: &str| server(name, "ntsdumpdir @T@/dump\nntsprocesses 0").file("dump/ntskeys", contents);
+    let four = |ids: [&str; 4], algs: [u32; 4]| {
+        let lines: Vec<String> = ids.iter().zip(algs).map(|(id, alg)| k(id, alg)).collect();
+        keys("NKS1\n1.0\n", &lines.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    // A client's dumped cookies: identifier, name, time, NTP address and port,
+    // context (ID, algorithm, S2C and C2S keys), then the cookies
+    let cookies = |body: &str| format!("NNC0\n192.0.2.7\n1700000000.0\n192.0.2.7 123\n{body}");
+    let context = format!("5 15 {} {}\n", "11".repeat(32), "22".repeat(32));
+    let client = |name: &str, contents: &str| {
+        run(name, "server 192.0.2.7 nts\nntsdumpdir @T@/dump")
+            .file("dump/192.0.2.7.nts", contents)
+            .check("dump/192.0.2.7.nts")
+    };
+    compare_all(&[
+        // Server certificates and keys
+        server("nts-server", "ntsprocesses 0"),
+        server("nts-server-helpers", "ntsprocesses 2"),
+        // (without helpers, whose messages could come in any order with the main
+        // process's)
+        run("nts-key-missing", "ntsserverkey @T@/nosuch.key\nntsservercert @T@/nosuch.crt\nntsprocesses 0"),
+        run("nts-cert-only", "ntsservercert @T@/server.crt").file("server.crt", cert),
+        run("nts-key-only", "ntsserverkey @T@/server.key").file_mode("server.key", key, 0o600),
+        server("nts-two-certs", "ntsservercert @T@/server.crt\nntsprocesses 0"),
+        run("nts-garbage", "ntsserverkey @T@/server.key\nntsservercert @T@/server.crt\nntsprocesses 0")
+            .file_mode("server.key", "garbage\n", 0o600)
+            .file("server.crt", "garbage\n"),
+        run("nts-key-world-readable", "ntsserverkey @T@/server.key\nntsservercert @T@/server.crt\nntsprocesses 0")
+            .file_mode("server.key", key, 0o644)
+            .file("server.crt", cert),
+        run("nts-swapped", "ntsserverkey @T@/server.crt\nntsservercert @T@/server.key\nntsprocesses 0")
+            .file_mode("server.key", key, 0o600)
+            .file("server.crt", cert),
+        server("nts-port-zero", "ntsport 0\nntsprocesses 0"),
+        server("nts-trusted-missing", "ntstrustedcerts @T@/nosuch.crt\nntsprocesses 0"),
+        // The server keys file
+        loaded("nts-keys-good", &good_keys),
+        loaded("nts-keys-old", &{
+            let line = |id: &str| format!("{id} {}", "cd".repeat(32));
+            let lines = [line("1A2B3C01"), line("1A2B3C02"), line("1A2B3C03"), line("1A2B3C04")];
+            keys("NKS0\n15 100.0\n", &lines.iter().map(String::as_str).collect::<Vec<_>>())
+        }),
+        loaded(
+            "nts-keys-negative-age",
+            &four(["00000001", "00000002", "00000003", "00000004"], [15; 4]).replace("1.0", "-5.0"),
+        ),
+        loaded("nts-keys-wrapping-ids", &four(["FFFFFFFE", "FFFFFFFF", "00000000", "00000001"], [15; 4])),
+        loaded(
+            "nts-keys-five",
+            &format!("{}{}\n", four(["00000001", "00000002", "00000003", "00000004"], [15; 4]), k("00000005", 15)),
+        ),
+        rejected("nts-keys-bad-header", &good_keys.replace("NKS1", "NKS2")),
+        rejected("nts-keys-bad-age", &good_keys.replace("100.0", "x")),
+        rejected("nts-keys-three", &keys("NKS1\n1.0\n", &[&k("00000001", 15), &k("00000002", 15), &k("00000003", 15)])),
+        rejected("nts-keys-bad-sequence", &four(["00000001", "00000003", "00000004", "00000005"], [15; 4])),
+        rejected("nts-keys-bad-algorithm", &four(["00000001", "00000002", "00000003", "00000004"], [15, 99, 15, 15])),
+        rejected(
+            "nts-keys-short-key",
+            &four(["00000001", "00000002", "00000003", "00000004"], [15; 4]).replace(&"ab".repeat(32), "abcd"),
+        ),
+        rejected("nts-keys-bad-id", &four(["xyz", "00000002", "00000003", "00000004"], [15; 4])),
+        rejected(
+            "nts-keys-extra-word",
+            &four(["00000001", "00000002", "00000003", "00000004"], [15; 4]).replace(" 15\n0000", " 15 x\n0000"),
+        ),
+        rejected("nts-keys-empty", ""),
+        server("nts-keys-saved", "ntsdumpdir @T@/dump\nntsprocesses 0").dir("dump", 0o700),
+        server("nts-keys-unsaved", "ntsdumpdir @T@/nosuch/dump\nntsprocesses 0"),
+        server("nts-keys-no-rotation", "ntsdumpdir @T@/dump\nntsrotate 0\nntsprocesses 0")
+            .file("dump/ntskeys", &good_keys)
+            .check("dump/ntskeys"),
+        // A client's dumped cookies
+        client("nts-cookies", &cookies(&format!("{context}{}\n{}\n", "aa".repeat(100), "bb".repeat(100)))),
+        client("nts-cookies-nine", &cookies(&format!("{context}{}", format!("{}\n", "cc".repeat(64)).repeat(9)))),
+        client("nts-cookies-none", &cookies(&context)),
+        client(
+            "nts-cookies-other-name",
+            &cookies(&format!("{context}{}\n", "aa".repeat(10))).replacen("192.0.2.7\n1700", "192.0.2.8\n1700", 1),
+        ),
+        // (a context from the future is taken as made now, so the saved file has the
+        // time of the run)
+        run("nts-cookies-future", "server 192.0.2.7 nts\nntsdumpdir @T@/dump").file(
+            "dump/192.0.2.7.nts",
+            cookies(&format!("{context}{}\n", "aa".repeat(10))).replace("1700000000.0", "4000000000.0"),
+        ),
+        client(
+            "nts-cookies-other-address",
+            &cookies(&format!("{context}{}\n", "aa".repeat(10))).replace("192.0.2.7 123", "192.0.2.9 4123"),
+        ),
+        client("nts-cookies-bad-header", &cookies(&format!("{context}{}\n", "aa".repeat(10))).replace("NNC0", "NNC1")),
+        client(
+            "nts-cookies-bad-address",
+            &cookies(&format!("{context}{}\n", "aa".repeat(10))).replace("192.0.2.7 123", "nosuch 123"),
+        ),
+        client(
+            "nts-cookies-key-lengths",
+            &cookies(&format!("5 15 {} {}\n{}\n", "11".repeat(32), "22".repeat(16), "aa".repeat(10))),
+        ),
+        client(
+            "nts-cookies-gcm",
+            &cookies(&format!("5 30 {} {}\n{}\n", "11".repeat(16), "22".repeat(16), "aa".repeat(10))),
+        ),
+        client(
+            "nts-cookies-bad-algorithm",
+            &cookies(&format!("5 99 {} {}\n{}\n", "11".repeat(16), "22".repeat(16), "aa".repeat(10))),
+        ),
+        client("nts-cookies-odd-hex", &cookies(&format!("{context}{}a\n", "aa".repeat(10)))),
+        client("nts-cookies-two-words", &cookies(&format!("{context}aa bb\n"))),
+        client("nts-cookies-long", &cookies(&format!("{context}{}\n", "aa".repeat(300)))),
+        client("nts-cookies-truncated", "NNC0\n192.0.2.7\n"),
+        // NTS sources, with peers
+        run("nts-peer", "peer 192.0.2.7 nts"),
+        run("nts-sources", "server 192.0.2.7 nts ntsport 4461 certset 1\npool ntp1.test nts maxntsretry 3"),
+        // The system call filter
+        run("scfilter-1", "server ntp1.test").args(["-F", "1"]),
+        run("scfilter-2", "server ntp1.test").args(["-F", "2"]),
+        run("scfilter-minus-1", "").args(["-F", "-1"]),
+        run("scfilter-minus-2", "").args(["-F", "-2"]),
+        run("scfilter-3", "").args(["-F", "3"]),
+        run("scfilter-mailonchange", "mailonchange root@localhost 1.0").args(["-F", "1"]),
+        server("scfilter-nts", "ntsprocesses 2").args(["-F", "1"]),
+    ]);
+
+    // What the cases above must have done, so they can't pass by both sides
+    // failing the same way
+    let file = |o: &Outcome, path: &str| {
+        o.files.iter().find(|(p, _)| p == path).and_then(|(_, c)| c.clone()).unwrap_or_default()
+    };
+    let o = compare(&loaded("nts-keys-good", &good_keys));
+    assert!(o.stderr.contains("Loaded server NTS keys"), "{}", o.stderr);
+    assert!(file(&o, "dump/ntskeys").contains(&k("1A2B3C03", 30).to_uppercase()), "{:?}", o.files);
+    let o = compare(&rejected(
+        "nts-keys-truncated",
+        &four(["00000001", "00000002", "00000003", "00000004"], [15; 4])[..40],
+    ));
+    assert!(o.stderr.contains("Could not load server NTS keys"), "{}", o.stderr);
+    let o =
+        compare(&client("nts-cookies", &cookies(&format!("{context}{}\n{}\n", "aa".repeat(100), "bb".repeat(100)))));
+    assert!(
+        file(&o, "dump/192.0.2.7.nts").ends_with(&format!("{}\n{}\n", "AA".repeat(100), "BB".repeat(100))),
+        "{:?}",
+        o.files
+    );
+    let o = compare(&run("scfilter-1", "server ntp1.test").args(["-F", "1"]));
+    assert!(o.stderr.contains("Loaded seccomp filter (level 1)"), "{}", o.stderr);
+}

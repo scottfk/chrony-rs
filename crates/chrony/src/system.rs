@@ -34,9 +34,8 @@ pub fn drop_root(uid: libc::uid_t, gid: libc::gid_t, context: ProcessContext) {
 }
 
 /// `SYS_EnableSystemCallFilter()`.
-pub fn enable_system_call_filter(_level: i32, _context: ProcessContext) {
-    // Not ported yet (phase 5)
-    log_fatal!("system call filter not supported");
+pub fn enable_system_call_filter(level: i32, context: ProcessContext) {
+    sys_linux::enable_system_call_filter(level, context);
 }
 
 /// `SYS_SetScheduler()` (`SYS_Posix_SetScheduler()`): SCHED_FIFO with the priority.

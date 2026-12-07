@@ -1,30 +1,58 @@
 //! `nameserv_async.c`: a name resolved in a thread, which notifies the main thread
-//! through a pipe (`USE_PTHREAD_ASYNCDNS`). Without a privileged helper,
-//! `PRV_Name2IPAddress()` is `DNS_Name2IPAddress()`, and with one resolving at a
-//! time, nothing else needs C's lock.
+//! through a pipe (`USE_PTHREAD_ASYNCDNS`), with `PRV_Name2IPAddress()` (in the
+//! privileged helper if it runs). With one resolving at a time, nothing else
+//! needs C's lock.
+//!
+//! The thread is a plain pthread, as C's: `std::thread` makes system calls of its
+//! own (`gettid()`) that the system call filter of level 1 (`-F 1`) doesn't allow.
 
 use crate::addressing::{IPADDR_UNSPEC, IpAddr};
-use crate::nameserv::{self, DNS_MAX_ADDRESSES, Status};
+use crate::nameserv::{DNS_MAX_ADDRESSES, Status};
 use crate::{log_fatal, sched, sys, util};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::thread::JoinHandle;
 
 /// `DNS_NameResolveHandler`: the status and the resolved addresses.
 pub type NameResolveHandler = Box<dyn FnOnce(Status, &[IpAddr])>;
 
+/// What the thread works on: the name, the pipe's write end, and its result.
+struct Job {
+    name: Vec<u8>,
+    write_fd: i32,
+    result: Option<(Status, Vec<IpAddr>)>,
+}
+
 /// `struct DNS_Async_Instance`.
 struct Instance {
-    thread: JoinHandle<(Status, Vec<IpAddr>)>,
+    thread: libc::pthread_t,
+    /// The thread's job (from `Box::into_raw()`, the thread's until it's joined).
+    job: *mut Job,
     pipe: (i32, i32),
     handler: NameResolveHandler,
 }
 
+/// `start_resolving()`: the thread.
+extern "C" fn start_resolving(arg: *mut libc::c_void) -> *mut libc::c_void {
+    // SAFETY: the job of name2ipaddress_async(), not touched by the main thread
+    // until it joins this one.
+    let job = unsafe { &mut *arg.cast::<Job>() };
+    job.result = Some(crate::privops::name2ipaddress(&job.name, DNS_MAX_ADDRESSES));
+
+    // Notify the main thread that the result is ready
+    sys::write(job.write_fd, b"\0");
+
+    std::ptr::null_mut()
+}
+
 /// `end_resolving()`.
 fn end_resolving(inst: Instance) {
-    let Ok((status, addresses)) = inst.thread.join() else {
+    // SAFETY: a thread created by name2ipaddress_async(), joined once.
+    if unsafe { libc::pthread_join(inst.thread, std::ptr::null_mut()) } != 0 {
         log_fatal!("pthread_join() failed");
-    };
+    }
+    // SAFETY: from Box::into_raw(), and the thread has ended.
+    let job = unsafe { Box::from_raw(inst.job) };
+    let (status, addresses) = job.result.expect("resolving thread's result");
 
     sched::remove_file_handler(inst.pipe.0);
     sys::close(inst.pipe.0);
@@ -48,20 +76,14 @@ pub fn name2ipaddress_async(name: &[u8], handler: NameResolveHandler) {
     util::fd_set_cloexec(pipe.0);
     util::fd_set_cloexec(pipe.1);
 
-    let name = name.to_vec();
-    let write_fd = pipe.1;
-    let Ok(thread) = std::thread::Builder::new().spawn(move || {
-        let result = nameserv::name2ipaddress(&name, DNS_MAX_ADDRESSES);
-
-        // Notify the main thread that the result is ready
-        sys::write(write_fd, b"\0");
-
-        result
-    }) else {
+    let job = Box::into_raw(Box::new(Job { name: name.to_vec(), write_fd: pipe.1, result: None }));
+    let mut thread: libc::pthread_t = 0;
+    // SAFETY: the job stays valid until end_resolving() joins the thread.
+    if unsafe { libc::pthread_create(&mut thread, std::ptr::null(), start_resolving, job.cast()) } != 0 {
         log_fatal!("pthread_create() failed");
-    };
+    }
 
-    let inst = Rc::new(RefCell::new(Some(Instance { thread, pipe, handler })));
+    let inst = Rc::new(RefCell::new(Some(Instance { thread, job, pipe, handler })));
     sched::add_file_handler(
         pipe.0,
         sched::FILE_INPUT,

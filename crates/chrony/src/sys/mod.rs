@@ -6,9 +6,11 @@
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_long, c_uint, c_ulong, c_void};
 
+pub mod gnutls;
 pub mod linux_ts;
 pub mod nettle;
 pub mod rtc;
+pub mod seccomp;
 pub mod shm;
 
 pub use libc::{gid_t, mode_t, uid_t};

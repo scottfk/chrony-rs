@@ -29,7 +29,7 @@ pub const HWTSTAMP_FILTER_NTP_ALL: c_int = 15;
 pub const IF_NAMESIZE: usize = 16;
 
 const SIOCGIFINDEX: c_ulong = 0x8933;
-const SIOCETHTOOL: c_ulong = 0x8946;
+pub const SIOCETHTOOL: c_ulong = 0x8946;
 const SIOCSHWTSTAMP: c_ulong = 0x89b0;
 const SIOCGHWTSTAMP: c_ulong = 0x89b1;
 
@@ -37,11 +37,11 @@ const ETHTOOL_GSET: u32 = 0x1;
 const ETHTOOL_GET_TS_INFO: u32 = 0x41;
 
 const PTP_CLOCK_GETCAPS: c_ulong = 0x80503d01;
-const PTP_SYS_OFFSET: c_ulong = 0x43403d05;
-const PTP_SYS_OFFSET_PRECISE: c_ulong = 0xc0403d08;
-const PTP_SYS_OFFSET_EXTENDED: c_ulong = 0xc4c03d09;
-const PTP_EXTTS_REQUEST: c_ulong = 0x40103d02;
-const PTP_PIN_SETFUNC: c_ulong = 0x40603d07;
+pub const PTP_SYS_OFFSET: c_ulong = 0x43403d05;
+pub const PTP_SYS_OFFSET_PRECISE: c_ulong = 0xc0403d08;
+pub const PTP_SYS_OFFSET_EXTENDED: c_ulong = 0xc4c03d09;
+pub const PTP_EXTTS_REQUEST: c_ulong = 0x40103d02;
+pub const PTP_PIN_SETFUNC: c_ulong = 0x40603d07;
 const PTP_MASK_CLEAR_ALL: c_ulong = 0x3d13;
 const PTP_MASK_EN_SINGLE: c_ulong = 0x40043d14;
 

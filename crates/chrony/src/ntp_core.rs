@@ -26,7 +26,7 @@ use crate::sched::{self, TimeoutClass, TimeoutHandler, TimeoutId};
 use crate::sources::{self, SrcInstance, SrcType};
 use crate::srcparams::{Connectivity, SRC_DEFAULT_MAXPOLL, SRC_DEFAULT_MINPOLL, SourceParameters};
 use crate::util::{self, NtpInt64, Timespec};
-use crate::{cconv, conf, debug_log, log, log_fatal, logging, msg, ntp_ext, ntp_io, ntp_sources, smooth};
+use crate::{cconv, conf, debug_log, log, logging, msg, ntp_ext, ntp_io, ntp_sources, smooth};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -1375,7 +1375,12 @@ fn reset_report(i: &mut NcrRecord) {
 }
 
 /// `NCR_CreateInstance()`.
-pub fn create_instance(remote_addr: &IpSockAddr, type_: NtpSourceType, params: &SourceParameters) -> NcrInstance {
+pub fn create_instance(
+    remote_addr: &IpSockAddr,
+    type_: NtpSourceType,
+    params: &SourceParameters,
+    name: &[u8],
+) -> NcrInstance {
     let (sock_fd, mode) = match type_ {
         // Client socket will be obtained when sending request
         NtpSourceType::Server => (INVALID_SOCK_FD, MODE_CLIENT),
@@ -1414,7 +1419,13 @@ pub fn create_instance(remote_addr: &IpSockAddr, type_: NtpSourceType, params: &
     let ext_field_flags = params.ext_fields;
 
     let auth = if params.nts != 0 {
-        log_fatal!("NTS sources not supported yet");
+        if mode == MODE_ACTIVE {
+            log!(Warn, "NTS not supported with peers");
+        }
+
+        let nts_address = IpSockAddr { ip_addr: remote_addr.ip_addr, port: params.nts_port as u16 };
+
+        AuthInstance::nts(&nts_address, name, params.cert_set, remote_addr.port, params.max_nts_retry)
     } else if params.authkey != ntp_auth::INACTIVE_AUTHKEY {
         AuthInstance::symmetric(params.authkey)
     } else {
@@ -1544,6 +1555,9 @@ pub fn destroy_instance(inst: &NcrInstance) {
         ntp_io::close_server_socket(sock_fd);
     }
 
+    let auth = inst.borrow().auth.clone();
+    auth.destroy();
+
     // This will destroy the source instance inside the structure, which will
     // cause reselection if this was the synchronizing source etc.
     sources::destroy_instance(&source);
@@ -1621,10 +1635,14 @@ pub fn reset_poll(inst: &NcrInstance) {
     }
 }
 
-/// `NCR_ChangeRemoteAddress()` (`NAU_ChangeAddress()` matters only to NTS, which
-/// a source here doesn't have).
-pub fn change_remote_address(inst: &NcrInstance, remote_addr: &IpSockAddr) {
+/// `NCR_ChangeRemoteAddress()`: `ntp_only` keeps the NTS-KE server's address.
+pub fn change_remote_address(inst: &NcrInstance, remote_addr: &IpSockAddr, ntp_only: bool) {
     reset_instance(inst);
+
+    if !ntp_only {
+        let auth = inst.borrow().auth.clone();
+        auth.change_address(&remote_addr.ip_addr);
+    }
 
     let (mode, old_fd, source) = {
         let mut i = inst.borrow_mut();
@@ -1861,9 +1879,9 @@ fn transmit_timeout(inst: &NcrInstance) {
 
     debug_log!("Transmit timeout for ", util::ip_sock_addr_to_string(&inst.borrow().remote_addr));
 
-    let (auth, source, mode, remote_addr) = {
+    let (auth, source, mode) = {
         let i = inst.borrow();
-        (i.auth.clone(), i.source.clone(), i.mode, i.remote_addr)
+        (i.auth.clone(), i.source.clone(), i.mode)
     };
 
     // Prepare authentication
@@ -1875,10 +1893,11 @@ fn transmit_timeout(inst: &NcrInstance) {
         return;
     }
 
-    // Open new client socket
+    // Open new client socket (NTS-KE may have just changed the address)
     if mode == MODE_CLIENT {
         close_client_socket(inst);
         assert_eq!(inst.borrow().local_addr.sock_fd, INVALID_SOCK_FD);
+        let remote_addr = inst.borrow().remote_addr;
         let sock_fd = ntp_io::open_client_socket(&remote_addr);
         inst.borrow_mut().local_addr.sock_fd = sock_fd;
     }
@@ -3300,9 +3319,16 @@ pub fn report_source(inst: &NcrInstance) -> (i32, i32) {
     (get_transmit_poll(&i), mode)
 }
 
-/// `NCR_GetAuthReport()`: the mode, key id and the key's type and bits.
-pub fn get_auth_report(inst: &NcrInstance) -> (NtpAuthMode, u32, i32, i32) {
-    inst.borrow().auth.report()
+/// `NCR_GetAuthReport()`.
+pub fn get_auth_report(inst: &NcrInstance) -> ntp_auth::AuthReport {
+    let auth = inst.borrow().auth.clone();
+    auth.report()
+}
+
+/// `NCR_DumpAuthData()`.
+pub fn dump_auth_data(inst: &NcrInstance) {
+    let auth = inst.borrow().auth.clone();
+    auth.dump_data();
 }
 
 /// `NCR_GetNTPReport()`.

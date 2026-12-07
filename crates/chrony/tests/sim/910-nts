@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261207 - Symmetric mode, and an unknown field after the authenticator, from the mutation check - Claude - scottfk
+# 20261207 - NTS-KE from a denied address, from the mutation check - Claude - scottfk
+#
+# The NTS server against hostile clients: NTS-KE requests with bad, missing,
+# unknown, oversized and misplaced records, cut into TLS records anywhere, and
+# NTP requests with bad NTS extension fields (unique identifiers, cookies,
+# placeholders, authenticators, their order and lengths), corrupted cookies (a
+# NAK), and cookies of rotated keys. tests/tools/ntp-script is the client, with
+# GnuTLS for NTS-KE and the keys it exports for the authenticators. The server's
+# key and certificate come from the deterministic certtool stand-in.
+
+. ./test.common
+. ./script.common
+
+test_start "NTS server with hostile NTS-KE and NTP requests"
+
+check_config_h 'FEAT_NTS 1' || test_skip
+check_config_h 'FEAT_CMDMON 1' || test_skip
+
+export CLKNETSIM_UNIX_SUBNET=2
+
+cat > tmp/cert.cfg <<EOF
+cn = "node1.net1.clk"
+dns_name = "node1.net1.clk"
+ip_address = "192.168.123.1"
+serial = 001
+activation_date = "2010-01-01 00:00:00 UTC"
+expiration_date = "2011-01-01 00:00:00 UTC"
+signing_key
+encryption_key
+EOF
+certtool --generate-privkey --key-type=ed25519 --outfile tmp/server.key &> /dev/null || test_fail
+certtool --generate-self-signed --load-privkey tmp/server.key --template tmp/cert.cfg \
+	--outfile tmp/server.crt &> /dev/null || test_fail
+
+# rec TYPE BODYHEX: an NTS-KE record
+rec() {
+	printf '%04x%04x%s' "$((16#$1))" "$((${#2} / 2))" "$2"
+}
+
+# The records of a good request: NTPv4, AES-SIV-CMAC-256, the end
+next=$(rec 8001 0000)
+aead=$(rec 0004 000f)
+end=$(rec 8000 "")
+good="$next$aead$end"
+
+# A long unknown non-critical record (over the 256-byte limit of a body)
+long=$(printf '%0600d' 0)
+
+# Over 16384 bytes: 70 unknown non-critical records of 256 bytes, in TLS
+# records of 1000 bytes (a packet in clknetsim can't be much larger)
+big=""
+for i in $(seq 1 70); do
+	big+=$(rec 0063 "$(printf '%0512d' 0)")
+done
+big="$next$aead$big$end"
+big_chunks=""
+for ((i = 0; i < ${#big}; i += 2000)); do
+	big_chunks+=" ${big:i:2000}"
+done
+
+server_conf="
+ntsserverkey tmp/server.key
+ntsservercert tmp/server.crt
+ntsdumpdir tmp
+ntsprocesses 0
+ntsrotate 0"
+
+ke="to 192.168.123.1 123
+timeout 3
+echo good request
+ke 192.168.123.1 4460 $good
+echo good request cut into records anywhere
+ke 192.168.123.1 4460 ${good:0:2} ${good:2:10} ${good:12}
+echo two AEAD algorithms, the unsupported one first
+ke 192.168.123.1 4460 $next$(rec 0004 0063000f)$end
+echo GCM-SIV first
+ke 192.168.123.1 4460 $next$(rec 0004 001e000f)$end
+echo only an unsupported AEAD algorithm
+ke 192.168.123.1 4460 $next$(rec 0004 0063)$end
+echo no AEAD algorithm
+ke 192.168.123.1 4460 $next$end
+echo an odd AEAD list
+ke 192.168.123.1 4460 $next$(rec 0004 000f00)$end
+echo an unsupported next protocol, and two of them
+ke 192.168.123.1 4460 $(rec 8001 0001)$aead$end
+ke 192.168.123.1 4460 $(rec 8001 00010000)$aead$end
+echo an empty next protocol record
+ke 192.168.123.1 4460 $(rec 8001 "")$aead$end
+echo a non-critical next protocol record
+ke 192.168.123.1 4460 $(rec 0001 0000)$aead$end
+echo no next protocol
+ke 192.168.123.1 4460 $aead$end
+echo next protocol twice, AEAD twice
+ke 192.168.123.1 4460 $next$next$aead$end
+ke 192.168.123.1 4460 $next$aead$aead$end
+echo unknown critical and non-critical records
+ke 192.168.123.1 4460 $next$aead$(rec 8063 01)$end
+ke 192.168.123.1 4460 $next$aead$(rec 0063 01)$end
+echo an error and a warning from the client
+ke 192.168.123.1 4460 $next$aead$(rec 8002 0001)$end
+ke 192.168.123.1 4460 $next$aead$(rec 0003 0001)$end
+echo a cookie and server and port negotiation from the client
+ke 192.168.123.1 4460 $next$aead$(rec 0005 0102030405060708)$end
+ke 192.168.123.1 4460 $next$aead$(rec 0006 $(printf 'node9.net1.clk' | xxd -p))$(rec 0007 007b)$end
+ke 192.168.123.1 4460 $next$aead$(rec 0007 7b)$end
+echo the compliant GCM export record
+ke 192.168.123.1 4460 $next$(rec 0004 001e)$(rec 0400 "")$end
+echo an end-of-message record with a body, and non-critical
+ke 192.168.123.1 4460 $next$aead$(rec 8000 00)
+ke 192.168.123.1 4460 $next$aead$(rec 0000 "")
+echo records after the end
+ke 192.168.123.1 4460 $good$aead
+echo a record longer than the message
+ke 192.168.123.1 4460 $next$aead$(printf '%04x%04x' 32768 100)00
+echo a record body over 256 bytes
+ke 192.168.123.1 4460 $next$aead$(rec 0063 $long)$end
+echo a message over 16384 bytes
+ke 192.168.123.1 4460$big_chunks
+echo no end, then nothing at all
+ke 192.168.123.1 4460 $next$aead
+ke 192.168.123.1 4460 -
+echo good again, for the NTP requests
+ke 192.168.123.1 4460 $good"
+
+ntp="
+echo NTS request with no placeholders, two and seven
+new 23
+tx now
+uid 32
+cookie 0
+auth
+send
+new 23
+tx now
+uid 32
+cookie 1
+placeholder 2
+auth
+send
+new 23
+tx now
+uid 32
+cookie 2
+placeholder 7
+auth
+send
+echo eight placeholders, more cookies than fit
+new 23
+tx now
+uid 32
+cookie 3
+placeholder 8
+auth
+send
+echo a replayed request
+send
+echo a short unique identifier, none
+new 23
+tx now
+uid 31
+cookie 3
+auth
+send
+new 23
+tx now
+cookie 3
+auth
+send
+echo no cookie, two cookies
+new 23
+tx now
+uid 32
+placeholder 1
+auth
+send
+new 23
+tx now
+uid 32
+cookie 4
+cookie 5
+auth
+send
+echo a placeholder of another length
+new 23
+tx now
+uid 32
+cookie 4
+placeholder 1 64
+auth
+send
+echo no authenticator, an unknown extension field after it
+new 23
+tx now
+uid 32
+cookie 4
+send
+new 23
+tx now
+uid 32
+cookie 4
+auth
+ef 7777 000000000000000000000000
+send
+echo a corrupted key ID, nonce, ciphertext and tag in the cookie
+new 23
+tx now
+uid 32
+cookie 4 0
+auth
+send
+new 23
+tx now
+uid 32
+cookie 4 6
+auth
+send
+new 23
+tx now
+uid 32
+cookie 4 30
+auth
+send
+new 23
+tx now
+uid 32
+cookie 4 80
+auth
+send
+echo a bad tag, a bad ciphertext
+new 23
+tx now
+uid 32
+cookie 5
+auth 16 0
+send
+new 23
+tx now
+uid 32
+cookie 5
+auth 16 20 0304004800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+send
+echo short and long nonces
+new 23
+tx now
+uid 32
+cookie 5
+auth 8
+send
+new 23
+tx now
+uid 32
+cookie 5
+auth 15
+send
+new 23
+tx now
+uid 32
+cookie 5
+auth 32
+send
+echo an encrypted placeholder and an encrypted unknown field
+new 23
+tx now
+uid 32
+cookie 6
+auth 16 -1 0304006800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+send
+new 23
+tx now
+uid 32
+cookie 6
+auth 16 -1 7777000800000000
+send
+echo an encrypted field cut short
+new 23
+tx now
+uid 32
+cookie 6
+auth 16 -1 03040064000000
+send
+echo a symmetric and a broadcast request with NTS fields
+new 21
+tx now
+uid 32
+cookie 7
+auth
+send
+new 25
+tx now
+uid 32
+cookie 7
+auth
+send
+echo NTPv3
+new 1b
+tx now
+uid 32
+cookie 7
+auth
+send"
+
+limit=200
+run_script requests "$server_conf" "$ke
+$ntp" 150 "-h /clknetsim/unix/1:1" "serverstats" || test_fail
+grep -q '^ke-keys ' tmp/script.requests || test_fail
+grep -q '^recv ' tmp/script.requests || test_fail
+
+# Cookies of the current and the previous key are good, older ones get a NAK
+script="to 192.168.123.1 123
+timeout 3
+ke 192.168.123.1 4460 $good"
+for i in 0 1 2 3; do
+	script+="
+echo after $i rotations
+new 23
+tx now
+uid 32
+cookie $i
+auth
+send
+wait 100"
+done
+
+limit=500
+run_script rotation "$server_conf
+ntsrotate 100" "$script" || test_fail
+
+# The rate limit of NTS-KE (helper processes can't run in clknetsim, which
+# can't pass them the connections)
+script="to 192.168.123.1 123
+timeout 3"
+for i in $(seq 1 6); do
+	script+="
+ke 192.168.123.1 4460 $good
+wait 1"
+done
+
+# NTS-KE from an address the access rules deny (all of them: clknetsim's accept()
+# gives the server's own address as the client's)
+script="to 192.168.123.1 123
+timeout 3
+ke 192.168.123.1 4460 $good"
+
+limit=20
+run_script denied "$server_conf
+deny all" "$script" || test_fail
+
+limit=100
+run_script ratelimit "$server_conf
+ntsratelimit interval 4 burst 2 leak 0" "$script" 60 "-h /clknetsim/unix/1:1" "serverstats" || test_fail
+
+test_pass

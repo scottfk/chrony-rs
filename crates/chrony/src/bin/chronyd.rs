@@ -1,8 +1,7 @@
 //! `chronyd`: `main.c`.
 //!
 //! The daemon: the command line, the start-up and shutdown of the modules, and
-//! the main loop. NTS and the system call filter come in phase 7; configuring NTS
-//! is fatal until then.
+//! the main loop.
 
 #![cfg_attr(not(test), no_main)]
 
@@ -13,7 +12,8 @@ use chrony::sys::{self, Args, File};
 use chrony::sys_linux::ProcessContext;
 use chrony::{
     clientlog, conf, keys, leapdb, local, log, log_fatal, manual, msg, nameserv, ntp, ntp_core, ntp_io, ntp_sources,
-    nts_ke_server, nts_ntp_server, refclock, rtc, sched, smooth, socket, sources, sourcestats, system, tempcomp, util,
+    nts_ke_server, nts_ntp_server, privops, refclock, rtc, sched, smooth, socket, sources, sourcestats, system,
+    tempcomp, util,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -156,6 +156,7 @@ fn cleanup_and_exit() -> ! {
     socket::finalise();
     sched::finalise();
     local::finalise();
+    privops::finalise();
     delete_pidfile();
     logging::finalise();
     util::reset_get_random_functions();
@@ -518,12 +519,13 @@ fn main(args: Args) -> i32 {
     // Write our pidfile to prevent other instances from running
     write_pidfile();
 
+    privops::initialise(scfilter_level);
     local::initialise();
     sched::initialise();
     socket::initialise(address_family);
 
     // Start helper processes if needed
-    nts_ke_server::pre_initialise();
+    nts_ke_server::pre_initialise(pw_uid, pw_gid, scfilter_level);
 
     system::initialise(clock_control);
     rtc::initialise(do_init_rtc);

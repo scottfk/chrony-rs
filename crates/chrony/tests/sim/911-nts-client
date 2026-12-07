@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+#
+# The NTS client against a hostile server: tests/tools/ntp-script on node 2
+# serves NTS-KE (ke-serve) with bad, missing, duplicated and unexpected records,
+# server and port negotiation, and cookies of every length, then answers the NTP
+# requests (ntp-serve) with good responses and bad ones: a wrong, short or
+# missing unique identifier, a bad or missing authenticator, a NAK, an
+# unencrypted cookie, fields after the authenticator, too many cookies and
+# cookies of odd lengths. chronyc on node 3 reports the source's NTS state.
+
+. ./test.common
+. ./script.common
+
+test_start "NTS client with a hostile NTS-KE and NTP server"
+
+check_config_h 'FEAT_NTS 1' || test_skip
+check_config_h 'FEAT_CMDMON 1' || test_skip
+
+export CLKNETSIM_UNIX_SUBNET=2
+
+cat > tmp/cert.cfg <<EOF
+cn = "node2.net1.clk"
+dns_name = "node2.net1.clk"
+ip_address = "192.168.123.2"
+serial = 002
+activation_date = "2010-01-01 00:00:00 UTC"
+expiration_date = "2011-01-01 00:00:00 UTC"
+signing_key
+encryption_key
+EOF
+certtool --generate-privkey --key-type=ed25519 --outfile tmp/server2.key &> /dev/null || test_fail
+certtool --generate-self-signed --load-privkey tmp/server2.key --template tmp/cert.cfg \
+	--outfile tmp/server2.crt &> /dev/null || test_fail
+
+# rec TYPE BODYHEX: an NTS-KE record
+rec() {
+	printf '%04x%04x%s' "$((16#$1))" "$((${#2} / 2))" "$2"
+}
+
+# cookies N LEN: N cookie records of LEN bytes
+cookies() {
+	local i c=""
+	for i in $(seq 1 "$1"); do
+		c+=$(rec 0005 "$(printf "%0$(($2 * 2))x" "$i")")
+	done
+	printf '%s' "$c"
+}
+
+next=$(rec 8001 0000)
+aead=$(rec 8004 000f)
+end=$(rec 8000 "")
+good="$next$aead$(cookies 8 100)$end"
+
+ke="ke-serve 4460 tmp/server2.crt tmp/server2.key"
+
+client_conf="
+ntstrustedcerts tmp/server2.crt
+nosystemcert
+ntsdumpdir tmp
+logdir tmp
+log measurements"
+
+# A session, good responses, then bad ones (each followed by a good one giving
+# back the cookie it used); a NAK starts a new session
+script="timeout 3000
+echo good session
+$ke $good
+ntp-serve
+ntp-serve cookies=2
+ntp-serve cookies=0
+ntp-serve cookies=8"
+for bad in uid=bad uid=short uid=none auth=bad auth=none after-auth plain-cookie \
+	eef=7777000800000000 eef=7777000500 "cookies=1 len=0" "cookies=1 len=2" \
+	"cookies=1 len=257" cookies=9 mode=5 stratum=0 drop; do
+	script+="
+echo response $bad
+ntp-serve $bad
+ntp-serve cookies=8"
+done
+script+="
+echo a NAK, then the new session it starts
+ntp-serve nak
+$ke $good
+ntp-serve"
+
+limit=3000
+run_script session "server 192.168.123.2 nts iburst minpoll 0 maxpoll 0
+$client_conf" "$script" 200 "-h /clknetsim/unix/1:1" "authdata
+sources" || test_fail
+
+# Bad NTS-KE responses, each followed by a retry; an NTP request answered if the
+# response was good enough to send one
+script=""
+c1=$(cookies 1 100)
+name() {
+	rec 0006 "$(printf '%s' "$1" | xxd -p | tr -d '\n')"
+}
+cases=(
+	"no response|-"
+	"an error|$(rec 8002 0001)$end"
+	"an error with the rest|$(rec 8002 0001)$next$aead$c1$end"
+	"no AEAD|$next$c1$end"
+	"no next protocol|$aead$c1$end"
+	"another next protocol|$(rec 8001 0001)$aead$c1$end"
+	"a non-critical next protocol|$(rec 0001 0000)$aead$c1$end"
+	"two next protocols|$(rec 8001 00000001)$aead$c1$end"
+	"an unknown AEAD|$next$(rec 8004 0063)$c1$end"
+	"two AEADs|$next$(rec 8004 000f000f)$c1$end"
+	"no cookies|$next$aead$end"
+	"an unknown critical record|$next$aead$c1$(rec 8063 00)$end"
+	"an unknown non-critical record|$next$aead$c1$(rec 0063 00)$end"
+	"a warning|$next$aead$c1$(rec 0003 0001)$end"
+	"an end with a body|$next$aead$c1$(rec 8000 00)"
+	"no end|$next$aead$c1"
+	"an empty cookie|$next$aead$(rec 0005 "")$end"
+	"a cookie of 257 bytes|$next$aead$(cookies 1 257)$end"
+	"nine cookies|$next$aead$(cookies 9 100)$end"
+	"next protocol after AEAD|$next$aead$next$c1$end"
+	"GCM-SIV without the compliant export|$next$(rec 8004 001e)$c1$end"
+	"GCM-SIV with the compliant export|$next$(rec 8004 001e)$(rec 0400 "")$c1$end"
+	"a compliant export with a body|$next$(rec 8004 001e)$(rec 0400 00)$c1$end"
+	"two ports|$next$aead$(rec 0007 007b)$(rec 0007 007b)$c1$end"
+	"a short port|$next$aead$(rec 0007 7b)$c1$end"
+	"an empty server|$next$aead$(rec 0006 "")$c1$end"
+	"a server of 260 bytes|$next$aead$(rec 0006 "$(printf '%0520x' 0)")$c1$end"
+	"a server with a space|$next$aead$(name 'node 2')$c1$end"
+	"a server with a trailing dot|$next$aead$(name 'node2.net1.clk.')$c1$end"
+	"a server address and port 123|$next$aead$(name 192.168.123.2)$(rec 0007 007b)$c1$end"
+)
+for c in "${cases[@]}"; do
+	script+="
+echo response: ${c%%|*}
+timeout 3000
+$ke ${c#*|}
+timeout 10
+ntp-serve"
+done
+
+limit=40000
+run_script ke "server node2.net1.clk nts iburst minpoll 0 maxpoll 0 maxntsretry 1
+$client_conf" "$script" 39000 "-h /clknetsim/unix/1:1" "authdata
+sources" || test_fail
+
+test_pass

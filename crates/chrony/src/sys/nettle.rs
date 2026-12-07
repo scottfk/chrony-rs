@@ -1,5 +1,6 @@
-//! Nettle 3, as `hash_nettle.c` and `cmac_nettle.c` use it: the hash table from
-//! `nettle_get_hashes()`, AES-CMAC, and `memeql_sec`.
+//! Nettle 3, as `hash_nettle.c`, `cmac_nettle.c` and `siv_nettle.c` use it: the
+//! hash table from `nettle_get_hashes()`, AES-CMAC, AES-SIV-CMAC and AES-GCM-SIV,
+//! and `memeql_sec`.
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 
@@ -34,6 +35,48 @@ unsafe extern "C" {
     fn nettle_cmac_aes256_set_key(ctx: *mut c_void, key: *const u8);
     fn nettle_cmac_aes256_update(ctx: *mut c_void, length: usize, data: *const u8);
     fn nettle_cmac_aes256_digest(ctx: *mut c_void, length: usize, digest: *mut u8);
+    fn nettle_siv_cmac_aes128_set_key(ctx: *mut c_void, key: *const u8);
+    fn nettle_siv_cmac_aes128_encrypt_message(
+        ctx: *const c_void,
+        nlength: usize,
+        nonce: *const u8,
+        alength: usize,
+        adata: *const u8,
+        clength: usize,
+        dst: *mut u8,
+        src: *const u8,
+    );
+    fn nettle_siv_cmac_aes128_decrypt_message(
+        ctx: *const c_void,
+        nlength: usize,
+        nonce: *const u8,
+        alength: usize,
+        adata: *const u8,
+        mlength: usize,
+        dst: *mut u8,
+        src: *const u8,
+    ) -> c_int;
+    fn nettle_aes128_set_encrypt_key(ctx: *mut c_void, key: *const u8);
+    fn nettle_siv_gcm_aes128_encrypt_message(
+        ctx: *const c_void,
+        nlength: usize,
+        nonce: *const u8,
+        alength: usize,
+        adata: *const u8,
+        clength: usize,
+        dst: *mut u8,
+        src: *const u8,
+    );
+    fn nettle_siv_gcm_aes128_decrypt_message(
+        ctx: *const c_void,
+        nlength: usize,
+        nonce: *const u8,
+        alength: usize,
+        adata: *const u8,
+        mlength: usize,
+        dst: *mut u8,
+        src: *const u8,
+    ) -> c_int;
 }
 
 /// One of Nettle's hash functions.
@@ -147,4 +190,114 @@ pub fn memeql_sec(a: &[u8], b: &[u8]) -> bool {
     let n = a.len().min(b.len());
     // SAFETY: both buffers have at least n bytes.
     unsafe { nettle_memeql_sec(a.as_ptr().cast(), b.as_ptr().cast(), n) != 0 }
+}
+
+/// The two SIV modes of `siv_nettle.c`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SivMode {
+    /// AES-SIV-CMAC-256 (`struct siv_cmac_aes128_ctx`, a 32-byte key).
+    Cmac,
+    /// AES-128-GCM-SIV (`struct aes128_ctx`, a 16-byte key).
+    Gcm,
+}
+
+/// A keyed SIV context.
+pub struct SivCtx {
+    ctx: Box<Ctx>,
+    mode: SivMode,
+}
+
+impl std::fmt::Debug for SivCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SivCtx").field("mode", &self.mode).finish_non_exhaustive()
+    }
+}
+
+impl SivCtx {
+    /// `siv_cmac_aes128_set_key()` or `aes128_set_encrypt_key()`; the key has the
+    /// mode's length (checked by the caller).
+    pub fn new(mode: SivMode, key: &[u8]) -> SivCtx {
+        let want = if mode == SivMode::Cmac { 32 } else { 16 };
+        assert_eq!(key.len(), want, "SIV key length");
+        let mut ctx = Box::new(Ctx([0; 1024]));
+        let c: *mut c_void = (&mut *ctx as *mut Ctx).cast();
+        // SAFETY: ctx is bigger than either context (384 and 176 bytes) and aligned;
+        // the key has the length the function reads.
+        unsafe {
+            match mode {
+                SivMode::Cmac => nettle_siv_cmac_aes128_set_key(c, key.as_ptr()),
+                SivMode::Gcm => nettle_aes128_set_encrypt_key(c, key.as_ptr()),
+            }
+        }
+        SivCtx { ctx, mode }
+    }
+
+    /// `siv_*_encrypt_message()`: `ciphertext` is the plaintext's length plus the tag.
+    pub fn encrypt(&self, nonce: &[u8], assoc: &[u8], plaintext: &[u8], ciphertext: &mut [u8]) {
+        assert_eq!(ciphertext.len(), plaintext.len() + 16);
+        let c: *const c_void = (&*self.ctx as *const Ctx).cast();
+        let args = (nonce.len(), nonce.as_ptr(), assoc.len(), assoc.as_ptr(), ciphertext.len());
+        // SAFETY: the context was set up in new(); the lengths are the buffers'.
+        unsafe {
+            match self.mode {
+                SivMode::Cmac => nettle_siv_cmac_aes128_encrypt_message(
+                    c,
+                    args.0,
+                    args.1,
+                    args.2,
+                    args.3,
+                    args.4,
+                    ciphertext.as_mut_ptr(),
+                    plaintext.as_ptr(),
+                ),
+                SivMode::Gcm => nettle_siv_gcm_aes128_encrypt_message(
+                    c,
+                    args.0,
+                    args.1,
+                    args.2,
+                    args.3,
+                    args.4,
+                    ciphertext.as_mut_ptr(),
+                    plaintext.as_ptr(),
+                ),
+            }
+        }
+    }
+
+    /// `siv_*_decrypt_message()`: whether the tag was right; `plaintext` is the
+    /// ciphertext's length less the tag.
+    pub fn decrypt(&self, nonce: &[u8], assoc: &[u8], ciphertext: &[u8], plaintext: &mut [u8]) -> bool {
+        assert_eq!(ciphertext.len(), plaintext.len() + 16);
+        let c: *const c_void = (&*self.ctx as *const Ctx).cast();
+        let args = (nonce.len(), nonce.as_ptr(), assoc.len(), assoc.as_ptr(), plaintext.len());
+        // SAFETY: as in encrypt().
+        unsafe {
+            match self.mode {
+                SivMode::Cmac => {
+                    nettle_siv_cmac_aes128_decrypt_message(
+                        c,
+                        args.0,
+                        args.1,
+                        args.2,
+                        args.3,
+                        args.4,
+                        plaintext.as_mut_ptr(),
+                        ciphertext.as_ptr(),
+                    ) != 0
+                }
+                SivMode::Gcm => {
+                    nettle_siv_gcm_aes128_decrypt_message(
+                        c,
+                        args.0,
+                        args.1,
+                        args.2,
+                        args.3,
+                        args.4,
+                        plaintext.as_mut_ptr(),
+                        ciphertext.as_ptr(),
+                    ) != 0
+                }
+            }
+        }
+    }
 }

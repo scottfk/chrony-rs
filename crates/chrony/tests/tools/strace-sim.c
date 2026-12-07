@@ -3,6 +3,7 @@
  * 20261207 - Run every node with Rust unless it needs a later phase - Claude - scottfk
  * 20261207 - The RTC driver and tempcomp are ported: their nodes run Rust - Claude - scottfk
  * 20261207 - Refclocks are ported: their nodes run Rust - Claude - scottfk
+ * 20261207 - NTS is ported: every node runs Rust - Claude - scottfk
  *
  * The simulation runner's CLKNETSIM_CLIENT_WRAPPER (tests/diff_sim.rs).
  *
@@ -20,8 +21,7 @@
  * start-up polls the standard descriptors).
  *
  * Environment (set by the runner):
- *   SIM_IMPL          c, or rust to run with the Rust chronyd every node that
- *                     doesn't need a later phase (NTS)
+ *   SIM_IMPL          c, or rust to run every node with the Rust chronyd
  *   SIM_C_CHRONYD, SIM_RUST_CHRONYD   the two chronyds
  *   SIM_STATE         a directory for the run counters and the `nodes` record
  */
@@ -41,60 +41,6 @@ env(const char *name)
     exit(100);
   }
   return v;
-}
-
-/* The next word of *s (skipping white space), or NULL at the end */
-static char *
-next_word(char **s)
-{
-  char *w = *s + strspn(*s, " \t\r\n");
-
-  if (!*w)
-    return NULL;
-  *s = w + strcspn(w, " \t\r\n");
-  if (**s)
-    *(*s)++ = '\0';
-  return w;
-}
-
-/* Whether the configuration needs what a later phase ports: an
-   NTS server or NTS sources */
-static int
-needs_later_phase(const char *conf)
-{
-  static const char *const directives[] = {
-    "ntsservercert", "ntsserverkey", NULL
-  };
-  char line[4096], *s, *w;
-  int i;
-  FILE *f = fopen(conf, "r");
-
-  if (!f) {
-    perror(conf);
-    exit(100);
-  }
-  while (fgets(line, sizeof line, f)) {
-    s = line;
-    w = next_word(&s);
-    if (!w)
-      continue;
-    for (i = 0; directives[i]; i++) {
-      if (!strcmp(w, directives[i])) {
-        fclose(f);
-        return 1;
-      }
-    }
-    if (!strcmp(w, "server") || !strcmp(w, "pool") || !strcmp(w, "peer")) {
-      while ((w = next_word(&s))) {
-        if (!strcmp(w, "nts")) {
-          fclose(f);
-          return 1;
-        }
-      }
-    }
-  }
-  fclose(f);
-  return 0;
 }
 
 int
@@ -122,7 +68,7 @@ main(int argc, char **argv)
       conf = argv[i + 1];
   }
 
-  if (!strcmp(env("SIM_IMPL"), "rust") && conf && !needs_later_phase(conf))
+  if (!strcmp(env("SIM_IMPL"), "rust") && conf)
     impl = "rust";
 
   state = env("SIM_STATE");

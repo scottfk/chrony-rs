@@ -1,25 +1,41 @@
 //! `ntp_auth.c`: authentication of NTP packets: symmetric-key MACs, MS-SNTP
 //! (signed by ntp_signd, which this build doesn't have: `stubs.c` returns 0, so no
-//! response is sent) and NTS (server side in `nts_ntp_server`; the client side
-//! comes with the NTS port).
+//! response is sent) and NTS (the client side in `nts_ntp_client`, the server
+//! side in `nts_ntp_server`).
 
 use crate::addressing::{IpSockAddr, LocalAddress};
 use crate::ntp::{
     NTP_MAX_MAC_LENGTH, NTP_MAX_V4_MAC_LENGTH, NTP_MIN_MAC_LENGTH, NTP_PACKET_SIZE, NTP_VERSION, NtpAuthMode,
     NtpPacket, PacketInfo,
 };
-use crate::{debug_log, keys, log, nts_ntp_server};
+use crate::{debug_log, keys, log, nts_ntp_client, nts_ntp_server};
 
 /// `INACTIVE_AUTHKEY`.
 pub const INACTIVE_AUTHKEY: u32 = 0;
 
-/// `NAU_Instance`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `NAU_Instance` (cloned, it shares the NTS state).
+#[derive(Debug, Clone)]
 pub struct AuthInstance {
     /// Authentication mode of NTP packets.
     mode: NtpAuthMode,
     /// Identifier of a symmetric key.
     key_id: u32,
+    /// Client NTS state.
+    nts: Option<nts_ntp_client::Instance>,
+}
+
+/// `RPT_AuthReport`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthReport {
+    pub mode: NtpAuthMode,
+    pub key_id: u32,
+    pub key_type: i32,
+    pub key_length: i32,
+    pub ke_attempts: i32,
+    pub last_ke_ago: u32,
+    pub cookies: i32,
+    pub cookie_length: i32,
+    pub nak: i32,
 }
 
 /// `generate_symmetric_auth()`.
@@ -77,7 +93,7 @@ fn check_symmetric_auth(packet: &NtpPacket, info: &PacketInfo) -> bool {
 impl AuthInstance {
     /// `NAU_CreateNoneInstance()`.
     pub fn none() -> AuthInstance {
-        AuthInstance { mode: NtpAuthMode::None, key_id: INACTIVE_AUTHKEY }
+        AuthInstance { mode: NtpAuthMode::None, key_id: INACTIVE_AUTHKEY, nts: None }
     }
 
     /// `NAU_CreateSymmetricInstance()`.
@@ -87,7 +103,20 @@ impl AuthInstance {
         } else if !keys::check_key_length(key_id) {
             log!(Warn, "Key ", key_id, " is ", "too short");
         }
-        AuthInstance { mode: NtpAuthMode::Symmetric, key_id }
+        AuthInstance { mode: NtpAuthMode::Symmetric, key_id, nts: None }
+    }
+
+    /// `NAU_CreateNtsInstance()`.
+    pub fn nts(nts_address: &IpSockAddr, name: &[u8], cert_set: u32, ntp_port: u16, max_retry_interval2: i32) -> Self {
+        let nts = nts_ntp_client::create_instance(nts_address, name, cert_set, ntp_port, max_retry_interval2);
+        AuthInstance { mode: NtpAuthMode::Nts, key_id: INACTIVE_AUTHKEY, nts: Some(nts) }
+    }
+
+    /// `NAU_DestroyInstance()`.
+    pub fn destroy(&self) {
+        if let Some(nts) = &self.nts {
+            nts_ntp_client::destroy_instance(nts);
+        }
     }
 
     /// `NAU_IsAuthEnabled()`.
@@ -107,7 +136,10 @@ impl AuthInstance {
 
     /// `NAU_PrepareRequestAuth()`.
     pub fn prepare_request_auth(&self) -> bool {
-        true
+        match &self.nts {
+            Some(nts) => nts.borrow_mut().prepare_for_auth(),
+            None => true,
+        }
     }
 
     /// `NAU_GenerateRequestAuth()`.
@@ -116,6 +148,11 @@ impl AuthInstance {
             NtpAuthMode::None => {}
             NtpAuthMode::Symmetric => {
                 if !generate_symmetric_auth(self.key_id, request, info) {
+                    return false;
+                }
+            }
+            NtpAuthMode::Nts => {
+                if !self.nts.as_ref().expect("NTS state").borrow_mut().generate_request_auth(request, info) {
                     return false;
                 }
             }
@@ -138,19 +175,57 @@ impl AuthInstance {
             // Check if it is authenticated with the specified key and that the MAC
             // is valid
             NtpAuthMode::Symmetric => info.mac.key_id == self.key_id && check_symmetric_auth(response, info),
+            NtpAuthMode::Nts => self.nts.as_ref().expect("NTS state").borrow_mut().check_response_auth(response, info),
             _ => false,
         }
     }
 
-    /// `NAU_GetReport()` fields: the mode, key id and the key's type and bits.
-    pub fn report(&self) -> (NtpAuthMode, u32, i32, i32) {
+    /// `NAU_ChangeAddress()`.
+    pub fn change_address(&self, address: &crate::addressing::IpAddr) {
+        if let Some(nts) = &self.nts {
+            nts_ntp_client::change_address(nts, address);
+        }
+    }
+
+    /// `NAU_DumpData()`.
+    pub fn dump_data(&self) {
+        if let Some(nts) = &self.nts {
+            nts_ntp_client::dump_data(nts);
+        }
+    }
+
+    /// `NAU_GetReport()`.
+    pub fn report(&self) -> AuthReport {
+        let mut r = AuthReport {
+            mode: self.mode,
+            key_id: 0,
+            key_type: 0,
+            key_length: 0,
+            ke_attempts: 0,
+            last_ke_ago: u32::MAX,
+            cookies: 0,
+            cookie_length: 0,
+            nak: 0,
+        };
         match self.mode {
             NtpAuthMode::Symmetric => {
-                let (t, l) = keys::get_key_info(self.key_id).unwrap_or((0, 0));
-                (self.mode, self.key_id, t, l)
+                r.key_id = self.key_id;
+                (r.key_type, r.key_length) = keys::get_key_info(self.key_id).unwrap_or((0, 0));
             }
-            _ => (self.mode, 0, 0, 0),
+            NtpAuthMode::Nts => {
+                let n = self.nts.as_ref().expect("NTS state").borrow().report();
+                r.key_id = n.key_id;
+                r.key_type = n.key_type;
+                r.key_length = n.key_length;
+                r.ke_attempts = n.ke_attempts;
+                r.last_ke_ago = n.last_ke_ago;
+                r.cookies = n.cookies;
+                r.cookie_length = n.cookie_length;
+                r.nak = n.nak;
+            }
+            _ => {}
         }
+        r
     }
 }
 
