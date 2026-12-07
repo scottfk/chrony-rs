@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+#
+# Source options and source commands the upstream scenarios leave out or never
+# take to their limits: minstratum, maxdelayratio and maxdelayquant on jittery
+# delays (the measurements log has each test's result), a burst at a short
+# polling interval, going offline and back online at once, taking every source
+# offline while one is selected, and a peer added with chronyc.
+
+. ./test.common
+
+test_start "source options and commands"
+
+check_config_h 'FEAT_CMDMON 1' || test_skip
+
+servers=3
+limit=2000
+jitter=2e-4
+base_delay="(+ 1e-4 (* 3e-4 (equal 0.2 (uniform) 0.0)))"
+client_server_options="minpoll 1 maxpoll 2 minstratum 3 maxdelayratio 1.5 maxdelayquant 0.3"
+client_conf="
+logdir tmp
+log rawmeasurements tracking statistics"
+chronyc_start=1000
+chronyc_conf="tracking
+sources
+offline
+activity
+online
+activity
+burst 4/4
+activity
+add peer 192.168.123.10 minpoll 2 maxpoll 2
+add server 192.168.123.11 iburst
+sources
+sourcestats
+selectdata"
+
+run_test || test_fail
+check_chronyd_exit || test_fail
+
+check_chronyc_output "^Reference ID    : C0A87B0. \(192\.168\.123\.[123]\)
+Stratum         : 4
+" || test_fail
+
+test_pass

@@ -1,7 +1,8 @@
 //! chrony's own simulation scenarios (the reference's `test/simulation`), run under
-//! clknetsim with the stratum-1 servers C's `chronyd` and then Rust's. The clients,
-//! the other servers and `chronyc` are C's in both runs, so anything a Rust server
-//! does differently shows in what the C nodes measure and log.
+//! clknetsim with every node C's `chronyd` and then with every node Rust's that
+//! doesn't need a later phase (refclocks, the RTC driver, `tempcomp`, NTS). `chronyc`
+//! is C's in both runs, so anything a Rust node does differently shows in its own
+//! logs and packets and in what the other nodes measure.
 //!
 //! Each run gets a work tree `target/simtest/<c2|rust>/<scenario>/<c|c2|rust>/` (by
 //! test, then scenario, then implementation) laid out as the
@@ -21,9 +22,9 @@
 //! Compared: the scenario's output and exit status, and every file it leaves in
 //! `tmp/` (the nodes' logs, clknetsim's statistics and frequency/offset logs, the
 //! `chronyc` output, the configuration and key files, the packet dumps). A run with
-//! Rust must also have started at least one Rust server, so a scenario can't pass by
-//! never running the port; the exceptions, scenarios without a stratum-1 server that
-//! has no sources, are listed in `NO_STRATUM1_SERVER` (and fail if that changes).
+//! Rust must also have started at least one Rust node, so a scenario can't pass by
+//! never running the port; the exceptions, scenarios whose nodes all need a later
+//! phase, are listed in `C_ONLY` (and fail if that changes).
 //!
 //! Scripted scenarios (`tests/sim/9xx-*`, sharing `tests/sim/script.common`) run
 //! along with chrony's: a server and `tests/tools/ntp-script`, a clknetsim node that
@@ -195,10 +196,9 @@ fn match_at(pat: &[u8], s: &[u8]) -> bool {
     true
 }
 
-/// The scenarios whose servers all have sources, refclocks or broadcasts (or that
-/// have no server), so none is a Rust stratum-1 server until those are ported.
-const NO_STRATUM1_SERVER: &[&str] =
-    &["104-driftfile", "111-knownclient", "113-leapsecond", "124-tai", "136-broadcast", "138-syncloop"];
+/// The scenarios whose nodes all need a later phase (refclocks, the RTC,
+/// temperature compensation, NTS), so they run only C's chronyd.
+const C_ONLY: &[&str] = &["124-tai"];
 
 /// What a scenario run left.
 struct SimRun {
@@ -400,10 +400,10 @@ fn run_all(second: Impl) -> (Vec<String>, Vec<String>) {
             d.push(format!("the scripted scenario failed with C's server (status {})", c.status));
         }
         let ran_rust = r.nodes.contains(" rust");
-        let c_only = NO_STRATUM1_SERVER.contains(&name.as_str());
+        let c_only = C_ONLY.contains(&name.as_str());
         if second == Impl::Rust && !c.skipped() && ran_rust == c_only {
             d.push(if ran_rust {
-                format!("a Rust chronyd ran, unlike before (remove {name} from NO_STRATUM1_SERVER)")
+                format!("a Rust chronyd ran, unlike before (remove {name} from C_ONLY)")
             } else {
                 format!("no Rust chronyd ran (nodes: {})", r.nodes.trim().replace('\n', "; "))
             });
@@ -444,7 +444,7 @@ fn scenarios_are_deterministic() {
     check(Impl::C);
 }
 
-/// The scenarios with Rust's stratum-1 servers.
+/// The scenarios with Rust's nodes.
 #[test]
 fn scenarios_with_rust_servers() {
     check(Impl::Rust);

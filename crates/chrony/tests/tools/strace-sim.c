@@ -1,9 +1,13 @@
 /*
+ * 20261207 - Keep a copy of each node's configuration and arguments - Claude - scottfk
+ * 20261207 - Run every node with Rust unless it needs a later phase - Claude - scottfk
+ *
  * The simulation runner's CLKNETSIM_CLIENT_WRAPPER (tests/diff_sim.rs).
  *
  * clknetsim's start_client runs every node as `$CLKNETSIM_CLIENT_WRAPPER chronyd
  * ARGS...`. For a chronyd node this picks the C or the Rust chronyd, records the
- * choice, and has clknetsim dump the node's packets to tmp/pcap.NODE.RUN (relative to
+ * choice, keeps a copy of its configuration and arguments in SIM_STATE/conf.NODE.RUN,
+ * and has clknetsim dump the node's packets to tmp/pcap.NODE.RUN (relative to
  * the scenario's directory); anything else runs as it is.
  *
  * It's built as `strace-sim`, and the name matters: it runs with clknetsim.so
@@ -14,8 +18,8 @@
  * start-up polls the standard descriptors).
  *
  * Environment (set by the runner):
- *   SIM_IMPL          c, or rust to run stratum-1 servers (`local stratum 1` and no
- *                     sources) with the Rust chronyd
+ *   SIM_IMPL          c, or rust to run with the Rust chronyd every node that
+ *                     doesn't need a later phase (refclocks, the RTC, tempcomp, NTS)
  *   SIM_C_CHRONYD, SIM_RUST_CHRONYD   the two chronyds
  *   SIM_STATE         a directory for the run counters and the `nodes` record
  */
@@ -51,16 +55,16 @@ next_word(char **s)
   return w;
 }
 
-/* Whether the configuration is a stratum-1 server's: `local stratum 1` and nothing
-   that adds a source */
+/* Whether the configuration needs what a later phase ports: a reference clock, the
+   RTC driver, temperature compensation, an NTS server or NTS sources */
 static int
-is_stratum1_server(const char *conf)
+needs_later_phase(const char *conf)
 {
-  static const char *const sources[] = {
-    "server", "peer", "pool", "refclock", "broadcast", "sourcedir", "initstepslew", NULL
+  static const char *const directives[] = {
+    "refclock", "rtcfile", "tempcomp", "ntsservercert", "ntsserverkey", NULL
   };
   char line[4096], *s, *w;
-  int stratum1 = 0, i;
+  int i;
   FILE *f = fopen(conf, "r");
 
   if (!f) {
@@ -72,21 +76,23 @@ is_stratum1_server(const char *conf)
     w = next_word(&s);
     if (!w)
       continue;
-    for (i = 0; sources[i]; i++) {
-      if (!strcmp(w, sources[i])) {
+    for (i = 0; directives[i]; i++) {
+      if (!strcmp(w, directives[i])) {
         fclose(f);
-        return 0;
+        return 1;
       }
     }
-    if (!strcmp(w, "local")) {
+    if (!strcmp(w, "server") || !strcmp(w, "pool") || !strcmp(w, "peer")) {
       while ((w = next_word(&s))) {
-        if (!strcmp(w, "stratum") && (w = next_word(&s)) && !strcmp(w, "1"))
-          stratum1 = 1;
+        if (!strcmp(w, "nts")) {
+          fclose(f);
+          return 1;
+        }
       }
     }
   }
   fclose(f);
-  return stratum1;
+  return 0;
 }
 
 int
@@ -94,7 +100,7 @@ main(int argc, char **argv)
 {
   const char *conf = NULL, *impl = "c", *state, *node;
   char path[4096], pcap[256];
-  int i, run = 0;
+  int i, run = 0, rtc = 0;
   FILE *f;
 
   if (argc < 2) {
@@ -109,12 +115,15 @@ main(int argc, char **argv)
     return 127;
   }
 
-  for (i = 2; i + 1 < argc; i++) {
-    if (!strcmp(argv[i], "-f"))
+  for (i = 2; i < argc; i++) {
+    if (i + 1 < argc && !strcmp(argv[i], "-f"))
       conf = argv[i + 1];
+    /* The RTC driver sets the time from the RTC */
+    if (!strcmp(argv[i], "-s"))
+      rtc = 1;
   }
 
-  if (!strcmp(env("SIM_IMPL"), "rust") && conf && is_stratum1_server(conf))
+  if (!strcmp(env("SIM_IMPL"), "rust") && conf && !rtc && !needs_later_phase(conf))
     impl = "rust";
 
   state = env("SIM_STATE");
@@ -135,6 +144,28 @@ main(int argc, char **argv)
   snprintf(path, sizeof path, "%s/nodes", state);
   if (!(f = fopen(path, "a")) || fprintf(f, "node %s run %d %s\n", node, run, impl) < 0 ||
       fclose(f)) {
+    perror(path);
+    return 100;
+  }
+
+  snprintf(path, sizeof path, "%s/conf.%s.%d", state, node, run);
+  if (!(f = fopen(path, "w"))) {
+    perror(path);
+    return 100;
+  }
+  for (i = 1; i < argc; i++)
+    fprintf(f, "%s%s", i > 1 ? " " : "# ", argv[i]);
+  fprintf(f, "\n");
+  if (conf) {
+    FILE *c = fopen(conf, "r");
+    char line[4096];
+
+    while (c && fgets(line, sizeof line, c))
+      fputs(line, f);
+    if (c)
+      fclose(c);
+  }
+  if (fclose(f)) {
     perror(path);
     return 100;
   }

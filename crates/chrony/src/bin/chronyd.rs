@@ -13,7 +13,7 @@ use chrony::sys::{self, Args, File};
 use chrony::sys_linux::ProcessContext;
 use chrony::{
     clientlog, conf, keys, leapdb, local, log, log_fatal, manual, msg, nameserv, ntp, ntp_core, ntp_io, ntp_sources,
-    nts_ke_server, nts_ntp_server, refclock, rtc, sched, smooth, socket, sources, system, tempcomp, util,
+    nts_ke_server, nts_ntp_server, refclock, rtc, sched, smooth, socket, sources, sourcestats, system, tempcomp, util,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -142,6 +142,7 @@ fn cleanup_and_exit() -> ! {
     nts_ke_server::finalise();
     nts_ntp_server::finalise();
     ntp_sources::finalise();
+    sourcestats::finalise();
     ntp_core::finalise();
     ntp_io::finalise();
     cmdmon::finalise();
@@ -562,6 +563,7 @@ fn main(args: Args) -> i32 {
 
     leapdb::initialise();
     reference::initialise();
+    sourcestats::initialise();
     ntp_sources::initialise();
     nts_ntp_server::initialise();
     nts_ke_server::initialise();

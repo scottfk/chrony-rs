@@ -83,6 +83,11 @@ pub fn name2ipaddress(name: &[u8], max_addrs: usize) -> (Status, Vec<IpAddr>) {
     (if ok { Status::Success } else { Status::Failure }, ip_addrs)
 }
 
+/// `DNS_Reload()`: reload the resolver's configuration.
+pub fn reload() {
+    sys::res_init();
+}
+
 /// `DNS_IPAddress2Name()`: the name of `ip` (its address if it has none), cut to fit
 /// a buffer of `len` bytes as `snprintf()` cuts it, and whether it fit.
 pub fn ipaddress2name(ip: &IpAddr, len: usize) -> (bool, Vec<u8>) {

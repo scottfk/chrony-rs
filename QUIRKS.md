@@ -40,6 +40,13 @@ means it's surprising and user-visible; **low** means it's cosmetic or hard to h
   service, so with `ratelimit kod 2` and `cmdratelimit` (or `ntsratelimit`), command and
   NTS-KE requests over the limit are also answered `CLG_KOD` in 1 of 4 drops, which their
   callers treat as a drop that isn't counted in the drop statistics.
+- **With `maxsamples` below 3, the best sample is chosen with older samples' ages**
+  (low; `sourcestats.c`, `SST_DoNewRegression()`). When the regression fails, the
+  intervals passed to `find_best_sample_index()` start at the beginning of the array,
+  which holds the samples kept only for the runs test once the register has been
+  pruned. A source with `maxsamples 1` or `2` always fails the regression and is always
+  pruned, so its best sample (used for its root distance in the selection) is picked
+  with the ages of older, already dropped samples.
 
 ## Where the port differs
 

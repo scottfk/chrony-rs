@@ -1,16 +1,17 @@
 //! `cmdmon.c`: the command and monitoring server for chronyc.
 //!
-//! Every request is handled. Those about sources answer as C does with no
-//! sources: phase 4 ports sources (`sources`, `ntp_sources`) and refclocks.
-//! Adding a source isn't supported until then and is fatal.
+//! Every request is handled. Reference clocks come in a later phase: a
+//! configuration with one is fatal, so no source is a refclock.
 
 use crate::addressing::{INVALID_IF_INDEX, IPADDR_INET4, IPADDR_INET6, IPADDR_UNSPEC, IpAddr, IpSockAddr};
 use crate::addrfilt::AuthTable;
 use crate::candm::*;
 use crate::clientlog::{self, Limit, Service};
 use crate::conf::{self, RefclockParameters};
+use crate::ntp::{NTP_EF_FLAG_EXP_MONO_ROOT, NTP_EF_FLAG_NET_CORRECTION, NtpAuthMode};
 use crate::socket::{self, AddressType, Message};
-use crate::srcparams::SourceParameters;
+use crate::sourcestats::SourcestatsReport;
+use crate::srcparams::{Connectivity, SourceParameters};
 use crate::util;
 use crate::{
     debug_log, keys, local, log, log_fatal, logging, manual, msg, ntp_core, ntp_sources, nts_ke_server, pktlength,
@@ -50,41 +51,36 @@ fn st<R>(f: impl FnOnce(&mut State) -> R) -> R {
 pub struct DaemonConsumers;
 
 impl conf::Consumers for DaemonConsumers {
-    fn nsr_add_source(&mut self, _: &IpAddr, _: u16, _: i32, _: &SourceParameters, _: bool) -> (i32, u32) {
-        log_fatal!("NTP sources not supported yet");
+    fn nsr_add_source(&mut self, ip: &IpAddr, port: u16, type_: i32, params: &SourceParameters, _: bool) -> (i32, u32) {
+        let (status, conf_id) = ntp_sources::add_source_by_address(&IpSockAddr { ip_addr: *ip, port }, type_, params);
+        (status as i32, conf_id)
     }
 
     fn nsr_add_source_by_name(
         &mut self,
-        _: &[u8],
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: &SourceParameters,
+        name: &[u8],
+        family: i32,
+        port: i32,
+        pool: i32,
+        type_: i32,
+        params: &SourceParameters,
         _: bool,
     ) -> (i32, u32) {
-        log_fatal!("NTP sources not supported yet");
+        let (status, conf_id) =
+            ntp_sources::add_source_by_name(name, family as u16, port as u16, pool != 0, type_, params);
+        (status as i32, conf_id)
     }
 
-    fn nsr_remove_sources_by_id(&mut self, _conf_id: u32) {}
+    fn nsr_remove_sources_by_id(&mut self, conf_id: u32) {
+        ntp_sources::remove_sources_by_id(conf_id);
+    }
 
     fn nsr_resolve_sources(&mut self) {
         ntp_sources::resolve_sources();
     }
 
-    /// `NSR_StatusToString()`.
     fn nsr_status_to_string(&self, status: i32) -> &'static str {
-        match status {
-            0 => "Success",
-            1 => "No such source",
-            2 => "Already in use",
-            3 => "Too many sources",
-            4 => "Invalid address",
-            5 => "Invalid name",
-            6 => "Unresolved name",
-            _ => "?",
-        }
+        ntp_sources::status_to_string(status)
     }
 
     fn rcl_add_refclock(&mut self, _: &RefclockParameters) {
@@ -284,10 +280,80 @@ fn handle_dump() {
     nts_ke_server::dump_keys();
 }
 
-/// `handle_online()`, `handle_offline()` and `handle_onoffline()`: no source
-/// matches the address (or any address).
-fn handle_connectivity(reply: &mut CmdReply, offline: bool, report: bool) {
-    if !ntp_sources::set_connectivity(offline) && report {
+/// `handle_online()` and `handle_offline()`.
+fn handle_connectivity(request: &CmdRequest, reply: &mut CmdReply, connectivity: Connectivity) {
+    // The two requests have the same layout
+    let r: ReqOnline = request.get();
+    let mask = ip_from_wire(r.mask);
+    let address = ip_from_wire(r.address);
+    if !ntp_sources::set_connectivity(&mask, &address, connectivity) {
+        status(reply, STT_NOSUCHSOURCE);
+    }
+}
+
+fn handle_onoffline() {
+    let unspec = IpAddr { family: IPADDR_UNSPEC, ..IpAddr::unspec() };
+    ntp_sources::set_connectivity(&unspec, &unspec, Connectivity::MaybeOnline);
+}
+
+fn handle_burst(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqBurst = request.get();
+    let mask = ip_from_wire(r.mask);
+    let address = ip_from_wire(r.address);
+    if !ntp_sources::initiate_sample_burst(ntohl_i(r.n_good_samples), ntohl_i(r.n_total_samples), &mask, &address) {
+        status(reply, STT_NOSUCHSOURCE);
+    }
+}
+
+/// `handle_modify_minpoll()` and the other `handle_modify_*()` of NTP sources.
+fn handle_modify(reply: &mut CmdReply, address: WireIpAddr, f: impl FnOnce(&ntp_core::NcrInstance)) {
+    if !ntp_sources::modify(&ip_from_wire(address), f) {
+        status(reply, STT_NOSUCHSOURCE);
+    }
+}
+
+fn handle_modify_source(command: u16, request: &CmdRequest, reply: &mut CmdReply) {
+    match command {
+        REQ_MODIFY_MINPOLL => {
+            let r: ReqModifyMinpoll = request.get();
+            handle_modify(reply, r.address, |d| ntp_core::modify_minpoll(d, ntohl_i(r.new_minpoll)));
+        }
+        REQ_MODIFY_MAXPOLL => {
+            // C reads the request as a minpoll request, of the same layout
+            let r: ReqModifyMinpoll = request.get();
+            handle_modify(reply, r.address, |d| ntp_core::modify_maxpoll(d, ntohl_i(r.new_minpoll)));
+        }
+        REQ_MODIFY_MAXDELAY => {
+            let r: ReqModifyMaxdelay = request.get();
+            handle_modify(reply, r.address, |d| ntp_core::modify_maxdelay(d, unfl(r.new_max_delay)));
+        }
+        REQ_MODIFY_MAXDELAYRATIO => {
+            let r: ReqModifyMaxdelayratio = request.get();
+            handle_modify(reply, r.address, |d| ntp_core::modify_maxdelayratio(d, unfl(r.new_max_delay_ratio)));
+        }
+        REQ_MODIFY_MAXDELAYDEVRATIO => {
+            let r: ReqModifyMaxdelaydevratio = request.get();
+            handle_modify(reply, r.address, |d| ntp_core::modify_maxdelaydevratio(d, unfl(r.new_max_delay_dev_ratio)));
+        }
+        REQ_MODIFY_MINSTRATUM => {
+            let r: ReqModifyMinstratum = request.get();
+            handle_modify(reply, r.address, |d| ntp_core::modify_minstratum(d, ntohl_i(r.new_min_stratum)));
+        }
+        REQ_MODIFY_POLLTARGET => {
+            let r: ReqModifyPolltarget = request.get();
+            handle_modify(reply, r.address, |d| ntp_core::modify_polltarget(d, ntohl_i(r.new_poll_target)));
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn handle_modify_offset(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqModifyOffset = request.get();
+    let ip_addr = ip_from_wire(r.address);
+    let offset = unfl(r.new_offset);
+
+    // RCL_ModifyOffset() finds no refclock
+    if ip_addr.family == IPADDR_UNSPEC || !ntp_sources::modify(&ip_addr, |d| ntp_core::modify_offset(d, offset)) {
         status(reply, STT_NOSUCHSOURCE);
     }
 }
@@ -389,18 +455,291 @@ fn handle_add_source(request: &CmdRequest, reply: &mut CmdReply) {
         }
     }
 
+    let (type_, pool) = match ntohl(r.type_) {
+        REQ_ADDSRC_SERVER => (0, false),
+        REQ_ADDSRC_PEER => (1, false),
+        _ => (0, true),
+    };
+
     // Make sure the name is terminated
     if r.name[r.name.len() - 1] != 0 {
         status(reply, STT_INVALIDNAME);
         return;
     }
+    let name = &r.name[..r.name.iter().position(|&c| c == 0).expect("a terminated name")];
 
-    log_fatal!("NTP sources not supported yet");
+    let flags = ntohl(r.flags);
+    let family = if flags & REQ_ADDSRC_IPV4 != 0 {
+        IPADDR_INET4
+    } else if flags & REQ_ADDSRC_IPV6 != 0 {
+        IPADDR_INET6
+    } else {
+        IPADDR_UNSPEC
+    };
+    let port = ntohl(r.port);
+    let params = SourceParameters {
+        minpoll: ntohl_i(r.minpoll),
+        maxpoll: ntohl_i(r.maxpoll),
+        presend_minpoll: ntohl_i(r.presend_minpoll),
+        min_stratum: ntohl(r.min_stratum) as i32,
+        poll_target: ntohl(r.poll_target) as i32,
+        version: ntohl(r.version) as i32,
+        max_sources: ntohl(r.max_sources) as i32,
+        min_samples: ntohl_i(r.min_samples),
+        max_samples: ntohl_i(r.max_samples),
+        max_unreach: ntohl_i(r.max_unreach),
+        filter_length: ntohl_i(r.filter_length),
+        authkey: ntohl(r.authkey),
+        nts_port: ntohl(r.nts_port) as i32,
+        max_nts_retry: ntohl_i(r.max_nts_retry),
+        cert_set: ntohl(r.cert_set),
+        max_delay: unfl(r.max_delay),
+        max_delay_ratio: unfl(r.max_delay_ratio),
+        max_delay_dev_ratio: unfl(r.max_delay_dev_ratio),
+        max_delay_quant: unfl(r.max_delay_quant),
+        min_delay: unfl(r.min_delay),
+        asymmetry: unfl(r.asymmetry),
+        offset: unfl(r.offset),
+        connectivity: if flags & REQ_ADDSRC_ONLINE != 0 { Connectivity::Online } else { Connectivity::Offline },
+        auto_offline: (flags & REQ_ADDSRC_AUTOOFFLINE != 0) as i32,
+        iburst: (flags & REQ_ADDSRC_IBURST != 0) as i32,
+        interleaved: (flags & REQ_ADDSRC_INTERLEAVED != 0) as i32,
+        burst: (flags & REQ_ADDSRC_BURST != 0) as i32,
+        nts: (flags & REQ_ADDSRC_NTS != 0) as i32,
+        copy: (flags & REQ_ADDSRC_COPY != 0) as i32,
+        ext_fields: (if flags & REQ_ADDSRC_EF_EXP_MONO_ROOT != 0 { NTP_EF_FLAG_EXP_MONO_ROOT } else { 0 })
+            | (if flags & REQ_ADDSRC_EF_NET_CORRECTION != 0 { NTP_EF_FLAG_NET_CORRECTION } else { 0 }),
+        sel_options: convert_addsrc_select_options(flags),
+    };
+
+    match ntp_sources::add_source_by_name(name, family, port as u16, pool, type_, &params).0 {
+        ntp_sources::Status::Success => {}
+        // Try to resolve the name now
+        ntp_sources::Status::UnresolvedName => ntp_sources::resolve_sources(),
+        ntp_sources::Status::AlreadyInUse => status(reply, STT_SOURCEALREADYKNOWN),
+        ntp_sources::Status::TooManySources => status(reply, STT_TOOMANYSOURCES),
+        ntp_sources::Status::InvalidName => status(reply, STT_INVALIDNAME),
+        ntp_sources::Status::InvalidAF => status(reply, STT_INVALIDAF),
+        ntp_sources::Status::NoSuchSource => unreachable!(),
+    }
 }
 
-fn handle_del_source(reply: &mut CmdReply) {
-    // NSR_RemoveSource(): NSR_NoSuchSource
-    status(reply, STT_NOSUCHSOURCE);
+fn handle_del_source(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqDelSource = request.get();
+    match ntp_sources::remove_source(&ip_from_wire(r.ip_addr)) {
+        ntp_sources::Status::Success => {}
+        ntp_sources::Status::NoSuchSource => status(reply, STT_NOSUCHSOURCE),
+        _ => unreachable!(),
+    }
+}
+
+fn handle_source_data(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqSourceData = request.get();
+    let index = ntohl_i(r.index);
+    let (now, _, _) = sched::get_last_event_time();
+    let mut report = sources::SourceReport::default();
+
+    if !sources::report_source(index, &mut report, &now) {
+        status(reply, STT_NOSUCHSOURCE);
+        return;
+    }
+
+    match sources::get_type(index) {
+        Some(sources::SrcType::Ntp) => {
+            let Some((poll, mode)) = ntp_sources::report_source(&report.ip_addr) else { return };
+            report.poll = poll;
+            report.mode = mode;
+        }
+        // RCL_ReportSource(): there are no refclocks
+        _ => return,
+    }
+
+    let state = match report.state {
+        sources::RPT_NONSELECTABLE => RPY_SD_ST_NONSELECTABLE,
+        sources::RPT_FALSETICKER => RPY_SD_ST_FALSETICKER,
+        sources::RPT_JITTERY => RPY_SD_ST_JITTERY,
+        sources::RPT_SELECTABLE => RPY_SD_ST_SELECTABLE,
+        sources::RPT_UNSELECTED => RPY_SD_ST_UNSELECTED,
+        sources::RPT_SELECTED => RPY_SD_ST_SELECTED,
+        _ => return,
+    };
+    let mode = match report.mode {
+        sources::RPT_NTP_CLIENT => RPY_SD_MD_CLIENT,
+        sources::RPT_NTP_PEER => RPY_SD_MD_PEER,
+        sources::RPT_LOCAL_REFERENCE => RPY_SD_MD_REF,
+        _ => return,
+    };
+
+    reply.set(&RpySourceData {
+        ip_addr: ip_to_wire(&report.ip_addr),
+        stratum: (report.stratum as u16).to_be(),
+        poll: (report.poll as i16).to_be(),
+        state: state.to_be(),
+        mode: mode.to_be(),
+        flags: 0,
+        reachability: (report.reachability as u16).to_be(),
+        since_sample: (report.latest_meas_ago as u32).to_be(),
+        orig_latest_meas: fl(report.orig_latest_meas),
+        latest_meas: fl(report.latest_meas),
+        latest_meas_err: fl(report.latest_meas_err),
+        eor: 0,
+    });
+    reply.reply = RPY_SOURCE_DATA.to_be();
+}
+
+fn handle_sourcestats(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqSourcestats = request.get();
+    let (now, _, _) = sched::get_last_event_time();
+    let mut report = SourcestatsReport::default();
+
+    if !sources::report_sourcestats(ntohl(r.index) as i32, &mut report, &now) {
+        status(reply, STT_NOSUCHSOURCE);
+        return;
+    }
+
+    reply.reply = RPY_SOURCESTATS.to_be();
+    reply.set(&RpySourcestats {
+        ref_id: report.ref_id.to_be(),
+        ip_addr: ip_to_wire(&report.ip_addr),
+        n_samples: (report.n_samples as u32).to_be(),
+        n_runs: (report.n_runs as u32).to_be(),
+        span_seconds: (report.span_seconds as u32).to_be(),
+        resid_freq_ppm: fl(report.resid_freq_ppm),
+        skew_ppm: fl(report.skew_ppm),
+        sd: fl(report.sd),
+        est_offset: fl(report.est_offset),
+        est_offset_err: fl(report.est_offset_err),
+        eor: 0,
+    });
+}
+
+fn handle_ntp_data(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqNtpData = request.get();
+    let Some(report) = ntp_sources::get_ntp_report(&ip_from_wire(r.ip_addr)) else {
+        status(reply, STT_NOSUCHSOURCE);
+        return;
+    };
+
+    reply.reply = RPY_NTP_DATA2.to_be();
+    reply.set(&RpyNtpData {
+        remote_addr: ip_to_wire(&report.remote_addr),
+        local_addr: ip_to_wire(&report.local_addr),
+        remote_port: report.remote_port.to_be(),
+        leap: report.leap,
+        version: report.version,
+        mode: report.mode,
+        stratum: report.stratum,
+        poll: report.poll,
+        precision: report.precision,
+        root_delay: fl(report.root_delay),
+        root_dispersion: fl(report.root_dispersion),
+        ref_id: report.ref_id.to_be(),
+        ref_time: util::timespec_host_to_network(&report.ref_time),
+        offset: fl(report.offset),
+        peer_delay: fl(report.peer_delay),
+        peer_dispersion: fl(report.peer_dispersion),
+        response_time: fl(report.response_time),
+        jitter_asymmetry: fl(report.jitter_asymmetry),
+        flags: ((report.tests & RPY_NTP_FLAGS_TESTS)
+            | if report.interleaved { RPY_NTP_FLAG_INTERLEAVED } else { 0 }
+            | if report.authenticated { RPY_NTP_FLAG_AUTHENTICATED } else { 0 })
+        .to_be(),
+        tx_tss_char: report.tx_tss_char,
+        rx_tss_char: report.rx_tss_char,
+        total_tx_count: report.total_tx_count.to_be(),
+        total_rx_count: report.total_rx_count.to_be(),
+        total_valid_count: report.total_valid_count.to_be(),
+        total_good_count: report.total_good_count.to_be(),
+        total_kernel_tx_ts: report.total_kernel_tx_ts.to_be(),
+        total_kernel_rx_ts: report.total_kernel_rx_ts.to_be(),
+        total_hw_tx_ts: report.total_hw_tx_ts.to_be(),
+        total_hw_rx_ts: report.total_hw_rx_ts.to_be(),
+        reserved: [0xffffffff; 4],
+        eor: 0,
+    });
+}
+
+fn handle_ntp_source_name(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqNtpSourceName = request.get();
+    let Some(name) = ntp_sources::get_name(&ip_from_wire(r.ip_addr)) else {
+        status(reply, STT_NOSUCHSOURCE);
+        return;
+    };
+
+    reply.reply = RPY_NTP_SOURCE_NAME.to_be();
+
+    // A name of the buffer's size or longer is copied without a terminator
+    let mut rpy = RpyNtpSourceName { name: [0; 256], eor: 0 };
+    let n = name.len().min(rpy.name.len());
+    rpy.name[..n].copy_from_slice(&name[..n]);
+    reply.set(&rpy);
+}
+
+fn handle_auth_data(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqAuthData = request.get();
+    let Some((mode, key_id, key_type, key_length)) = ntp_sources::get_auth_report(&ip_from_wire(r.ip_addr)) else {
+        status(reply, STT_NOSUCHSOURCE);
+        return;
+    };
+
+    reply.reply = RPY_AUTH_DATA.to_be();
+
+    let mode = match mode {
+        NtpAuthMode::None => RPY_AD_MD_NONE,
+        NtpAuthMode::Symmetric => RPY_AD_MD_SYMMETRIC,
+        NtpAuthMode::Nts => RPY_AD_MD_NTS,
+        _ => 0,
+    };
+    // The NTS fields are zero without NTS, and the time of the last key exchange
+    // -1 (none)
+    reply.set(&RpyAuthData {
+        mode: mode.to_be(),
+        key_type: (key_type as u16).to_be(),
+        key_id: key_id.to_be(),
+        key_length: (key_length as u16).to_be(),
+        ke_attempts: 0,
+        last_ke_ago: u32::MAX.to_be(),
+        cookies: 0,
+        cookie_length: 0,
+        nak: 0,
+        pad: 0,
+        eor: 0,
+    });
+}
+
+/// `convert_sd_sel_options()`.
+fn convert_sd_sel_options(options: i32) -> u16 {
+    use crate::srcparams::*;
+    (if options & SRC_SELECT_PREFER != 0 { RPY_SD_OPTION_PREFER } else { 0 })
+        | (if options & SRC_SELECT_NOSELECT != 0 { RPY_SD_OPTION_NOSELECT } else { 0 })
+        | (if options & SRC_SELECT_TRUST != 0 { RPY_SD_OPTION_TRUST } else { 0 })
+        | (if options & SRC_SELECT_REQUIRE != 0 { RPY_SD_OPTION_REQUIRE } else { 0 })
+}
+
+fn handle_select_data(request: &CmdRequest, reply: &mut CmdReply) {
+    let r: ReqSelectData = request.get();
+    let mut report = sources::SelectReport::default();
+    if !sources::get_select_report(ntohl(r.index) as i32, &mut report) {
+        status(reply, STT_NOSUCHSOURCE);
+        return;
+    }
+
+    reply.reply = RPY_SELECT_DATA.to_be();
+    reply.set(&RpySelectData {
+        ref_id: report.ref_id.to_be(),
+        ip_addr: ip_to_wire(&report.ip_addr),
+        state_char: report.state_char,
+        authentication: report.authentication as u8,
+        leap: report.leap as u8,
+        pad: 0,
+        conf_options: convert_sd_sel_options(report.conf_options).to_be(),
+        eff_options: convert_sd_sel_options(report.eff_options).to_be(),
+        last_sample_ago: report.last_sample_ago.to_be(),
+        score: fl(report.score),
+        lo_limit: fl(report.lo_limit),
+        hi_limit: fl(report.hi_limit),
+        eor: 0,
+    });
 }
 
 fn handle_writertc(reply: &mut CmdReply) {
@@ -661,14 +1000,13 @@ fn handle_readwrite_commands(command: u16, request: &CmdRequest, reply: &mut Cmd
         REQ_ADD_SOURCE2 => handle_add_source(request, reply),
         REQ_ALLOW => handle_allowdeny(request, reply, true, false, false),
         REQ_ALLOWALL => handle_allowdeny(request, reply, true, true, false),
-        // NSR_InitiateSampleBurst() finds no source
-        REQ_BURST => status(reply, STT_NOSUCHSOURCE),
+        REQ_BURST => handle_burst(request, reply),
         REQ_CMDALLOW => handle_allowdeny(request, reply, true, false, true),
         REQ_CMDALLOWALL => handle_allowdeny(request, reply, true, true, true),
         REQ_CMDDENY => handle_allowdeny(request, reply, false, false, true),
         REQ_CMDDENYALL => handle_allowdeny(request, reply, false, true, true),
         REQ_CYCLELOGS => logging::cycle_log_files(),
-        REQ_DEL_SOURCE => handle_del_source(reply),
+        REQ_DEL_SOURCE => handle_del_source(request, reply),
         REQ_DENY => handle_allowdeny(request, reply, false, false, false),
         REQ_DENYALL => handle_allowdeny(request, reply, false, true, false),
         REQ_DFREQ => handle_dfreq(request),
@@ -679,23 +1017,19 @@ fn handle_readwrite_commands(command: u16, request: &CmdRequest, reply: &mut Cmd
         REQ_MANUAL => handle_manual(request, reply),
         REQ_MANUAL_DELETE => handle_manual_delete(request, reply),
         REQ_MODIFY_MAKESTEP => handle_modify_makestep(request),
-        // The NSR_Modify*() functions find no source with the address
         REQ_MODIFY_MAXDELAY
         | REQ_MODIFY_MAXDELAYDEVRATIO
         | REQ_MODIFY_MAXDELAYRATIO
         | REQ_MODIFY_MAXPOLL
         | REQ_MODIFY_MINPOLL
         | REQ_MODIFY_MINSTRATUM
-        | REQ_MODIFY_POLLTARGET => status(reply, STT_NOSUCHSOURCE),
+        | REQ_MODIFY_POLLTARGET => handle_modify_source(command, request, reply),
         REQ_MODIFY_MAXUPDATESKEW => handle_modify_maxupdateskew(request),
-        REQ_MODIFY_OFFSET => {
-            // NSR_ModifyOffset() and RCL_ModifyOffset() find no source
-            status(reply, STT_NOSUCHSOURCE)
-        }
+        REQ_MODIFY_OFFSET => handle_modify_offset(request, reply),
         REQ_MODIFY_SELECTOPTS => handle_modify_selectopts(request, reply),
-        REQ_OFFLINE => handle_connectivity(reply, true, true),
-        REQ_ONLINE => handle_connectivity(reply, false, true),
-        REQ_ONOFFLINE => handle_connectivity(reply, false, false),
+        REQ_OFFLINE => handle_connectivity(request, reply, Connectivity::Offline),
+        REQ_ONLINE => handle_connectivity(request, reply, Connectivity::Online),
+        REQ_ONOFFLINE => handle_onoffline(),
         REQ_REFRESH => ntp_sources::refresh_addresses(),
         REQ_REKEY => handle_rekey(),
         REQ_RELOAD_SOURCES => handle_reload_sources(),
@@ -724,12 +1058,12 @@ fn handle_readonly_commands(command: u16, full_access: bool, request: &CmdReques
         REQ_CLIENT_ACCESSES_BY_INDEX3 => handle_client_accesses_by_index(request, reply),
         REQ_CMDACCHECK => handle_accheck(request, reply, true),
         REQ_MANUAL_LIST => handle_manual_list(reply),
-        // NSR_GetAuthReport(), NSR_GetNTPReport() and NSR_GetName() find no
-        // source with the address, SRC_ReportSource(), SRC_GetSelectReport()
-        // and SRC_ReportSourcestats() no source with the index
-        REQ_AUTH_DATA | REQ_NTP_DATA | REQ_NTP_SOURCE_NAME | REQ_SELECT_DATA | REQ_SOURCESTATS | REQ_SOURCE_DATA => {
-            status(reply, STT_NOSUCHSOURCE)
-        }
+        REQ_AUTH_DATA => handle_auth_data(request, reply),
+        REQ_NTP_DATA => handle_ntp_data(request, reply),
+        REQ_NTP_SOURCE_NAME => handle_ntp_source_name(request, reply),
+        REQ_SELECT_DATA => handle_select_data(request, reply),
+        REQ_SOURCESTATS => handle_sourcestats(request, reply),
+        REQ_SOURCE_DATA => handle_source_data(request, reply),
         REQ_N_SOURCES => handle_n_sources(reply),
         REQ_RTCREPORT => handle_rtcreport(reply),
         REQ_SERVER_STATS => handle_server_stats(reply),

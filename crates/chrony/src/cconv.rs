@@ -22,6 +22,13 @@ pub fn f64_to_u32(d: f64) -> u32 {
     f64_to_i64(d) as u32
 }
 
+/// `(unsigned long)d` (also `uint64_t`): GCC converts values below 2^63 (and NaN)
+/// as signed, the rest with 2^63 subtracted and the top bit set again.
+pub fn f64_to_u64(d: f64) -> u64 {
+    const TWO63: f64 = 9223372036854775808.0;
+    if d.is_nan() || d < TWO63 { f64_to_i64(d) as u64 } else { f64_to_i64(d - TWO63) as u64 ^ (1 << 63) }
+}
+
 /// `MIN(x, y)` for doubles: `x < y ? x : y`.
 pub fn min(x: f64, y: f64) -> f64 {
     if x < y { x } else { y }
@@ -52,5 +59,10 @@ mod tests {
         assert_eq!(f64_to_u32(4294967295.5), u32::MAX);
         assert_eq!(f64_to_u32(4294967296.0), 0);
         assert_eq!(clamp(0.0, f64::NAN, 1.0), 1.0);
+        assert_eq!(f64_to_u64(-1.5), u64::MAX);
+        assert_eq!(f64_to_u64(1e19), 10000000000000000000);
+        assert_eq!(f64_to_u64(f64::NAN), 1 << 63);
+        assert_eq!(f64_to_u64(2e19), 0);
+        assert_eq!(f64_to_u64(-1e30), 1 << 63);
     }
 }

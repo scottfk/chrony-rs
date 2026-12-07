@@ -32,7 +32,7 @@ network-facing C on hydra after the kernel, and the reason for this port.
 
 ## Status
 
-Phases 1 to 3 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
+Phases 1 to 4 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
 parser, the keys file, logging and the support modules, with `chronyd -p` (print the
 configuration). Phase 2 (`chronyc`, 2026-12-06) is complete, every command and report,
 checked against C's `chronyc` through a scripted stand-in for the daemon's command
@@ -40,8 +40,14 @@ socket. Phase 3 (a stratum-1 server, 2026-12-07): `chronyd` runs as a server wit
 sources, the way chrony's simulation scenarios run theirs. In all 62 scenarios with such
 a server, Rust's gives the C clients the same packets, logs and `chronyc` output as C's,
 and so it does to a scripted node's hostile packets, MACs, extension fields and remote
-commands. Configuring sources, refclocks, the RTC driver, `tempcomp` or an NTS server
-still exits with a "not supported yet" message until its phase. The plan and its status live in the [roadmap](#roadmap)
+commands. Phase 4 (sources and the client side, 2026-12-07): `chronyd` polls servers
+and peers, resolves names, manages pools, filters, selects and combines sources, and
+answers `chronyc`'s source requests. Every simulation scenario runs each node with
+Rust's `chronyd` unless its configuration needs a later phase (908 of 945 node runs),
+and all 68 upstream scenarios that run in hydra's build, and the 7 scripted ones, come
+out the same as with C's. Configuring refclocks, the RTC driver,
+`tempcomp`, NTS sources or an NTS server still exits with a "not supported yet" message
+until its phase. The plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
@@ -144,9 +150,22 @@ Three tiers, each running the C reference and the port side by side:
    command. The daemon's life cycle (`tests/diff_chronyd.rs`) is compared outside the
    simulation. A mutation check (23 deliberate bugs) is caught except where the code
    can't be reached without sources or NTS. The seccomp filter waits for phase 7.
-4. **Sources and the client side:** `ntp_core.c`'s client, peer and broadcast modes,
-   `ntp_sources.c`, sample filtering, regression, source statistics, selection and
-   combining, source states; the scenarios run with every node Rust's.
+4. **Sources and the client side** (*done*, 2026-12-07): `ntp_core.c`'s client and
+   peer modes, `ntp_sources.c` (with `nameserv_async.c`'s resolving thread), sample
+   filtering, regression, source statistics, selection and combining, and `cmdmon.c`'s
+   source requests. `sourcestats.c` and `samplefilt.c` are compared with C's through
+   the probes on generated sample streams (`probe stats`). The scenarios run with
+   every node Rust's except those whose configuration needs a later phase (the
+   wrapper reads each node's configuration and arguments: refclocks, `rtcfile`, `-s`,
+   `tempcomp`, NTS); only `124-tai` is left with C's nodes alone. A new scenario,
+   `tests/sim/907-sourceopts`, takes what the upstream ones leave out to its limits:
+   `minstratum`, `maxdelayratio` and `maxdelayquant` on jittery delays, a burst at a
+   short polling interval, going offline and back online at once, and sources added
+   with `chronyc`. A mutation check (42 deliberate bugs in the client side, sources and
+   cmdmon) catches 38; the 4 missed need a reply valid as both a basic and an
+   interleaved response, a delay exactly at a `maxdelayquant` step, a send failure
+   during an online burst, or a selected source before the others in the source
+   table.
 5. **Clock:** steps, `makestep`, leap seconds, temperature compensation, `rtcsync` and
    the RTC driver, drift file, statistics logs; `cmdmon.c` complete.
 6. **Refclocks and hardware timestamping:** SHM, SOCK, PHC and RTC refclocks (PPS is off
