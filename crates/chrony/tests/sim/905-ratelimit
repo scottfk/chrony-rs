@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+#
+# Rate limiting and KoD: bursts at several rates against several ratelimit
+# settings, with authenticated and interleaved requests, and the poll the
+# server asks for.
+
+. ./test.common
+. ./script.common
+
+test_start "NTP rate limiting"
+
+limit=600
+
+K1=6b5d3c6a2e4a74775e4f6f3b7a35453e
+cat > tmp/server.keys <<-EOF2
+1 MD5 HEX:$K1
+EOF2
+
+script="
+echo a burst of 20 at 0.1 s, poll 0
+new 23 0 0
+tx now
+send 20 0.1
+echo after a pause, at 0.5 s, poll 2
+wait 30
+new 23 0 2
+tx now
+send 20 0.5
+echo authenticated, at 0.2 s
+wait 30
+new 23 0 3
+tx now
+mac 1 MD5 $K1
+send 15 0.2
+echo interleaved, at 1 s
+wait 30
+new 23
+tx now
+send
+new 23
+org last-rx
+rx now
+tx now
+send 10 1
+echo poll -3 and 10
+wait 30
+new 23 0 fd
+tx now
+send 3 4
+new 23 0 a
+tx now
+send 3 4
+"
+
+run_script default "keyfile tmp/server.keys" "$script" || test_fail
+run_script ratelimit "keyfile tmp/server.keys
+ratelimit interval 1 burst 4 leak 2" "$script" || test_fail
+run_script kod "keyfile tmp/server.keys
+ratelimit interval 2 burst 2 leak 4 kod 2" "$script" || test_fail
+run_script kodall "keyfile tmp/server.keys
+ratelimit interval -2 burst 1 leak 1 kod 0" "$script" || test_fail
+run_script noleak "keyfile tmp/server.keys
+ratelimit interval 0 burst 8 leak 0 kod 1" "$script" || test_fail
+
+test_pass

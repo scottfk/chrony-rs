@@ -25,6 +25,13 @@
 //! never running the port; the exceptions, scenarios without a stratum-1 server that
 //! has no sources, are listed in `NO_STRATUM1_SERVER` (and fail if that changes).
 //!
+//! Scripted scenarios (`tests/sim/9xx-*`, sharing `tests/sim/script.common`) run
+//! along with chrony's: a server and `tests/tools/ntp-script`, a clknetsim node that
+//! sends what the scenarios' C clients don't (malformed and hostile packets, MACs,
+//! extension fields, interleaved and rate-limited exchanges, remote commands) and
+//! prints every response. They must pass with C's server, so a broken script can't
+//! compare equal.
+//!
 //! `SIM_SCENARIOS=REGEX` limits the scenarios (matched against the file name, e.g.
 //! `^10[0-5]`); `SIM_JOBS=N` sets how many run at once (default: the CPU count).
 
@@ -85,6 +92,17 @@ fn tools() -> &'static Path {
         assert!(status.success(), "building strace-sim failed");
         std::fs::rename(&tmp, dir.join("strace-sim")).unwrap();
 
+        let tmp = dir.join(format!("ntp-script.{}", std::process::id()));
+        let status = Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into()))
+            .args(["-O2", "-Wall", "-Wextra", "-Werror", "-o"])
+            .arg(&tmp)
+            .arg(manifest_dir().join("tests/tools/ntp-script.c"))
+            .arg("-lnettle")
+            .status()
+            .unwrap();
+        assert!(status.success(), "building ntp-script failed");
+        std::fs::rename(&tmp, dir.join("ntp-script")).unwrap();
+
         // 4 MiB of splitmix64 output stands in for /dev/urandom.
         let mut state: u64 = 0x5eed_0123_4567_89ab;
         let mut bytes = Vec::with_capacity(4 << 20);
@@ -104,11 +122,23 @@ fn tools() -> &'static Path {
     })
 }
 
-/// The scenarios, by file name.
+/// The scripted scenarios (`9xx-*`, with `script.common`), next to chrony's.
+fn own_scenario_dir() -> PathBuf {
+    manifest_dir().join("tests/sim")
+}
+
+/// Where a scenario's file is: chrony's, or ours.
+fn scenario_path(name: &str) -> PathBuf {
+    let own = own_scenario_dir().join(name);
+    if own.exists() { own } else { reference_dir().join("test/simulation").join(name) }
+}
+
+/// The scenarios, by file name: chrony's and the scripted ones.
 fn scenarios() -> Vec<String> {
     let filter = std::env::var("SIM_SCENARIOS").ok();
-    let mut v: Vec<String> = std::fs::read_dir(reference_dir().join("test/simulation"))
-        .unwrap()
+    let mut v: Vec<String> = [reference_dir().join("test/simulation"), own_scenario_dir()]
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).unwrap())
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter(|n| n.len() > 4 && n.as_bytes()[..3].iter().all(u8::is_ascii_digit) && n.as_bytes()[3] == b'-')
         .filter(|n| filter.as_ref().is_none_or(|f| regex_lite_match(f, n)))
@@ -217,9 +247,9 @@ fn run_scenario(test: &str, name: &str, imp: Impl, tag: &str) -> SimRun {
     for f in ["chronyd", "chronyc", "config.h"] {
         std::os::unix::fs::symlink(reference.join(f), dir.join(f)).unwrap();
     }
-    for f in ["test.common", name] {
-        std::fs::copy(reference.join("test/simulation").join(f), sim.join(f)).unwrap();
-    }
+    std::fs::copy(reference.join("test/simulation/test.common"), sim.join("test.common")).unwrap();
+    std::fs::copy(own_scenario_dir().join("script.common"), sim.join("script.common")).unwrap();
+    std::fs::copy(scenario_path(name), sim.join(name)).unwrap();
 
     // Root in an outer user namespace for the bind mount, then back to our own IDs in
     // an inner one (chronyd would otherwise think it's root).
@@ -244,6 +274,7 @@ exec unshare --user --map-user="$u" --map-group="$g" -- "$@""#;
         .env("SIM_C_CHRONYD", binary(Impl::C, Prog::Chronyd))
         .env("SIM_RUST_CHRONYD", binary(Impl::Rust, Prog::Chronyd))
         .env("SIM_STATE", &state)
+        .env("SIM_NTP_SCRIPT", tools.join("ntp-script"))
         .env_remove("CLKNETSIM_PCAP_DUMP")
         .output()
         .unwrap();
@@ -365,6 +396,9 @@ fn run_all(second: Impl) -> (Vec<String>, Vec<String>) {
     for name in &names {
         let (c, r) = (&results[&(name.clone(), 0)], &results[&(name.clone(), 1)]);
         let mut d = differences(c, r);
+        if own_scenario_dir().join(name).exists() && c.status != 0 {
+            d.push(format!("the scripted scenario failed with C's server (status {})", c.status));
+        }
         let ran_rust = r.nodes.contains(" rust");
         let c_only = NO_STRATUM1_SERVER.contains(&name.as_str());
         if second == Impl::Rust && !c.skipped() && ran_rust == c_only {
