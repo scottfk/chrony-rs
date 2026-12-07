@@ -2,6 +2,7 @@
  * 20261207 - Keep a copy of each node's configuration and arguments - Claude - scottfk
  * 20261207 - Run every node with Rust unless it needs a later phase - Claude - scottfk
  * 20261207 - The RTC driver and tempcomp are ported: their nodes run Rust - Claude - scottfk
+ * 20261207 - Refclocks are ported: their nodes run Rust - Claude - scottfk
  *
  * The simulation runner's CLKNETSIM_CLIENT_WRAPPER (tests/diff_sim.rs).
  *
@@ -20,7 +21,7 @@
  *
  * Environment (set by the runner):
  *   SIM_IMPL          c, or rust to run with the Rust chronyd every node that
- *                     doesn't need a later phase (refclocks, NTS)
+ *                     doesn't need a later phase (NTS)
  *   SIM_C_CHRONYD, SIM_RUST_CHRONYD   the two chronyds
  *   SIM_STATE         a directory for the run counters and the `nodes` record
  */
@@ -56,13 +57,13 @@ next_word(char **s)
   return w;
 }
 
-/* Whether the configuration needs what a later phase ports: a reference clock, an
+/* Whether the configuration needs what a later phase ports: an
    NTS server or NTS sources */
 static int
 needs_later_phase(const char *conf)
 {
   static const char *const directives[] = {
-    "refclock", "ntsservercert", "ntsserverkey", NULL
+    "ntsservercert", "ntsserverkey", NULL
   };
   char line[4096], *s, *w;
   int i;

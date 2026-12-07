@@ -1,6 +1,7 @@
 /*
  * 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
  * 20261207 - Added the recv-time timestamp for interleaved requests - Claude - scottfk
+ * 20261207 - Added SOCK refclock samples over clknetsim's Unix sockets - Claude - scottfk
  *
  * ntp-script: a clknetsim node that sends the NTP and command packets of a
  * script to a server and prints every response, for the hostile-packet
@@ -30,12 +31,23 @@
  *                           to LEN bytes
  *   send [N [INTERVAL]]     send the packet N times (default 1), INTERVAL seconds
  *                           apart (default 0), printing each response or its absence
+ *   unix NODE PORT          where to send SOCK refclock samples: the Unix socket
+ *                           PORT of NODE (clknetsim numbers a node's bound Unix
+ *                           sockets from 1 in the order they're bound)
+ *   sock OFFSET PULSE LEAP [DT [MAGIC [LEN [USEC]]]]
+ *                           send a SOCK refclock sample (struct sock_sample): the
+ *                           time now + DT seconds (default 0), with USEC as its
+ *                           microseconds if given, the offset, pulse and leap
+ *                           fields, MAGIC (hex, default 534f434b), cut or padded
+ *                           with zeros to LEN bytes (default 40, the whole sample)
  *
- * Output: "send LEN HEX", then "recv LEN HEX" or "none" for each packet.
+ * Output: "send LEN HEX", then "recv LEN HEX" or "none" for each packet, and
+ * "sock LEN HEX" for each SOCK sample.
  */
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <nettle/cmac.h>
 #include <nettle/md5.h>
@@ -47,6 +59,7 @@
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -61,6 +74,18 @@ static struct timespec response_time;
 static int sock_fd = -1;
 static struct sockaddr_in dest;
 static double timeout = 1.0;
+static int unix_fd = -1;
+static struct sockaddr_un unix_dest;
+
+/* The SOCK refclock's sample (refclock_sock.c) */
+struct sock_sample {
+  struct timeval tv;
+  double offset;
+  int pulse;
+  int leap;
+  int _pad;
+  int magic;
+};
 
 static void
 die(const char *msg, const char *arg)
@@ -258,6 +283,47 @@ send_packet(int count, double interval)
   }
 }
 
+static void
+send_sock_sample(const char *args)
+{
+  unsigned char buf[sizeof (struct sock_sample) + 16];
+  struct sock_sample sample;
+  struct timespec now;
+  double offset, dt = 0.0, t;
+  unsigned int magic = 0x534f434b;
+  int pulse, leap, len = sizeof (sample), usec = -1;
+
+  if (sscanf(args, "%lf %d %d %lf %x %d %d", &offset, &pulse, &leap, &dt, &magic, &len, &usec) < 3 ||
+      len < 0 || len > (int)sizeof (buf))
+    die("bad sock", args);
+  if (!unix_dest.sun_path[0])
+    die("no unix destination", NULL);
+
+  if (unix_fd < 0) {
+    unix_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (unix_fd < 0)
+      die("socket() failed", strerror(errno));
+  }
+
+  clock_gettime(CLOCK_REALTIME, &now);
+  t = now.tv_sec + 1.0e-9 * now.tv_nsec + dt;
+
+  memset(&sample, 0, sizeof (sample));
+  sample.tv.tv_sec = (time_t)floor(t);
+  sample.tv.tv_usec = usec >= 0 ? usec : (long)((t - floor(t)) * 1e6);
+  sample.offset = offset;
+  sample.pulse = pulse;
+  sample.leap = leap;
+  sample.magic = magic;
+
+  memset(buf, 0, sizeof (buf));
+  memcpy(buf, &sample, len < (int)sizeof (sample) ? len : (int)sizeof (sample));
+
+  print_hex("sock", buf, len);
+  if (sendto(unix_fd, buf, len, 0, (struct sockaddr *)&unix_dest, sizeof (unix_dest)) < 0)
+    die("sendto() failed", strerror(errno));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -346,6 +412,14 @@ main(int argc, char **argv)
         die("bad trunc", args);
     } else if (!strcmp(cmd, "mac")) {
       add_mac(args);
+    } else if (!strcmp(cmd, "unix")) {
+      if (sscanf(args, "%u %u", &a, &b) != 2)
+        die("bad unix", args);
+      memset(&unix_dest, 0, sizeof (unix_dest));
+      unix_dest.sun_family = AF_UNIX;
+      snprintf(unix_dest.sun_path, sizeof (unix_dest.sun_path), "/clknetsim/unix/%u:%u", a, b);
+    } else if (!strcmp(cmd, "sock")) {
+      send_sock_sample(args);
     } else if (!strcmp(cmd, "send")) {
       n = 1;
       interval = 0.0;

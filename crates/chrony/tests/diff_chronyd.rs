@@ -64,3 +64,40 @@ fn life_cycle() {
         chronyd("daemon-notify-relative", CONF).args(["-x", "-t", "0", "-l", "@T@/log"]).env("NOTIFY_SOCKET", "notify"),
     ]);
 }
+
+/// Reference clocks at start-up: unknown drivers and the ones not compiled in,
+/// options a driver doesn't know, the checks of `tai` and of the RTC driver, devices
+/// and sockets that can't be opened (fatal unless `optional`), an RTC that falls back
+/// to polling, and the refclocks that start, run and are finalized.
+#[test]
+fn refclocks() {
+    let run =
+        |name: &str, refclocks: &str| chronyd(name, &format!("{CONF}{refclocks}\n")).args(["-x", "-d", "-t", "0"]);
+    compare_all(&[
+        run("refclock-unknown", "refclock XYZ 0"),
+        run("refclock-pps", "refclock PPS /dev/pps0"),
+        run("refclock-sensor", "refclock SENSOR nmea0"),
+        run("refclock-tai", "refclock SOCK @T@/run/r.sock tai"),
+        run("refclock-rtc-rtcsync", "refclock RTC /dev/rtc0\nrtcsync"),
+        run("refclock-rtc-rtcfile", "rtcfile @T@/rtc\nrtcdevice @T@/nosuch/rtc\nrefclock RTC /dev/rtc0"),
+        run("refclock-option-bad", "refclock SOCK @T@/run/r.sock:bogus"),
+        run("refclock-option-prefix", "refclock SHM 0:permx=0644"),
+        run("refclock-option-empty", "refclock SHM 0::perm=0644:"),
+        run("refclock-sock-missing", "refclock SOCK @T@/nosuch/r.sock"),
+        run("refclock-sock-optional", "refclock SOCK @T@/nosuch/r.sock optional\nrefclock SOCK @T@/run/r.sock"),
+        run("refclock-sock", "refclock SOCK @T@/run/a.sock\nrefclock SOCK @T@/run/b.sock refid B pps"),
+        run(
+            "refclock-shm",
+            "refclock SHM 0\nrefclock SHM 1:perm=0640 dpoll 2 poll 1\nrefclock SHM 2:perm=0777:perm=0600\nrefclock SHM 3:perm=0600:",
+        ),
+        run("refclock-phc-missing", "refclock PHC @T@/nosuch/ptp0"),
+        run("refclock-phc-iface", "refclock PHC lo:nocrossts optional\nrefclock PHC eth9:extpps:pin=1 optional"),
+        run("refclock-rtc-missing", "refclock RTC @T@/nosuch/rtc"),
+        run("refclock-rtc-polling", "refclock RTC /dev/null:utc dpoll 0 poll 0"),
+        run(
+            "refclock-locks",
+            "refclock SOCK @T@/run/a.sock local\nrefclock SOCK @T@/run/b.sock lock SOC0\nrefclock SOCK @T@/run/c.sock lock SOC2\nrefclock SOCK @T@/run/d.sock lock XXXX",
+        ),
+        run("refclock-lock-polled", "refclock SHM 0 dpoll 5\nrefclock SHM 1 lock SHM0 maxlockage 4 rate 2"),
+    ]);
+}

@@ -6,10 +6,11 @@
 //! A case is a set of files, a command line, standard input and environment. For each
 //! implementation the case's directory `target/difftest/<case>` is emptied, the files
 //! are written into it, and the program runs there, so both see the same paths. It runs
-//! in new user, mount and network namespaces (as root of the user namespace), with the
-//! fixtures `tests/fixtures/hosts` and `tests/fixtures/resolv.conf` bound onto
+//! in new user, mount, network and IPC namespaces (as root of the user namespace), with
+//! the fixtures `tests/fixtures/hosts` and `tests/fixtures/resolv.conf` bound onto
 //! `/etc/hosts` and `/etc/resolv.conf`: names resolve from the fixture only, and other
-//! lookups fail at once (no interface is up), the same for both.
+//! lookups fail at once (no interface is up), the same for both; the SHM refclock's
+//! shared memory segments are the case's own.
 //!
 //! With `DIFFTEST_KEEP=1` in the environment, each run's output is kept beside the
 //! case's directory, as `<case>.c.out`, `<case>.rust.err` and so on.
@@ -339,7 +340,7 @@ pub fn run(case: &Case, imp: Impl) -> Outcome {
     } else {
         let fixtures = manifest_dir().join("tests/fixtures");
         let mut c = Command::new("unshare");
-        c.args(["--user", "--map-root-user", "--net", "--mount", "sh", "-c"])
+        c.args(["--user", "--map-root-user", "--net", "--mount", "--ipc", "sh", "-c"])
             .arg("mount --bind \"$1\" /etc/hosts && mount --bind \"$2\" /etc/resolv.conf && shift 2 && exec \"$@\"")
             .arg("sh")
             .arg(fixtures.join("hosts"))

@@ -1,8 +1,8 @@
 //! `chronyd`: `main.c`.
 //!
 //! The daemon: the command line, the start-up and shutdown of the modules, and
-//! the main loop. Sources, refclocks, the RTC driver, NTS and the system call
-//! filter come in later phases; configuring them is fatal until then.
+//! the main loop. NTS and the system call filter come in phase 7; configuring NTS
+//! is fatal until then.
 
 #![cfg_attr(not(test), no_main)]
 

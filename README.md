@@ -32,7 +32,7 @@ network-facing C on hydra after the kernel, and the reason for this port.
 
 ## Status
 
-Phases 1 to 5 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
+Phases 1 to 6 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
 parser, the keys file, logging and the support modules, with `chronyd -p` (print the
 configuration). Phase 2 (`chronyc`, 2026-12-06) is complete, every command and report,
 checked against C's `chronyc` through a scripted stand-in for the daemon's command
@@ -46,9 +46,11 @@ answers `chronyc`'s source requests. Every simulation scenario runs each node wi
 Rust's `chronyd` unless its configuration needs a later phase, and all 68 upstream
 scenarios that run in hydra's build, and the scripted ones, come out the same as with
 C's. Phase 5 (the clock, 2026-12-07) added the RTC driver (`rtcfile`, `-s`, trimming)
-and temperature compensation, so 927 of 961 node runs are now Rust's. Configuring
-refclocks, NTS sources or an NTS server still exits with a "not supported yet"
-message until its phase. The plan and its status live in the [roadmap](#roadmap)
+and temperature compensation, so 927 of 961 node runs are now Rust's. Phase 6
+(reference clocks, 2026-12-07) added the SHM, SOCK, PHC and RTC refclocks, and with
+them every node of every scenario that runs in hydra's build is Rust's (967 node
+runs), all the same as C's. Configuring NTS sources or an NTS server still exits
+with a "not supported yet" message until phase 7. The plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
@@ -184,8 +186,32 @@ Three tiers, each running the C reference and the port side by side:
    that only counts times a rate that wasn't read, interpolation at exactly a point
    (where the segments meet), a correction far below the logged precision, an RTC read
    straddling a second (clknetsim's never do), and two one-second boundaries.
-6. **Refclocks and hardware timestamping:** SHM, SOCK, PHC and RTC refclocks (PPS is off
-   in hydra's build), `hwtimestamp`.
+6. **Refclocks and hardware timestamping** (*done*, 2026-12-07): `refclock.c` (the
+   median filter of samples, pulses with `pps`, `rate`, `lock`, `width` and
+   `maxlockage`, `local` mode, `tai`, the refclocks log, `chronyc`'s reports and
+   `offset`) and its drivers: SHM (System V shared memory), SOCK (a Unix datagram
+   socket), PHC (with `nocrossts` and `extpps` on a pin) and RTC (update interrupts,
+   or polling). PPS and SENSOR are their empty stubs, "not compiled in" as in hydra's
+   build. `hwtimestamp` (`ntp_io_linux.c`) came with phase 3 and runs Rust's nodes in
+   `133-hwtimestamp` and `142-ntpoverptp`. Every node of the refclock scenarios is
+   now Rust's, so `C_ONLY` is empty. A new scenario, `tests/sim/909-refclocks`, has
+   the scripted node send SOCK samples and pulses over clknetsim's Unix sockets:
+   bad ones of every kind, forced and locked pulses near the width and lock limits,
+   pulses over a period off, `local` mode keeping and losing its lock, pulses refused
+   for a large root distance, a pulse refclock selected under the local reference, a
+   step with samples in the filters, and the names and lock warnings of 17
+   refclocks; `chronyc` reports them and changes an offset. Start-up cases in
+   `tests/diff_chronyd.rs` (now in their own IPC namespace, so SHM segments stay the
+   case's) cover unknown and stub drivers, bad driver options, `tai` without a leap
+   second source, an RTC refclock with `rtcsync` or `rtcfile`, devices and sockets
+   that can't be opened, with and without `optional`, and an RTC without
+   interrupts. A mutation check (50 deliberate bugs in the refclocks, their drivers
+   and `cmdmon`) catches 44. The other 6 can't change what clknetsim shows: a sanity
+   check SOCK already makes, a lock limit within a microsecond, a local refclock's
+   leap status (always its own), an SHM sample read twice (refused by the filter as
+   not newer), the PHC clock model only `extpps` uses (clknetsim has no external
+   timestamps) and RTC polling (its RTC always interrupts). `extpps` and a PHC on a
+   NIC are checked in phase 8's VM rehearsal, where the hardware allows.
 7. **NTS, privileges and hostile input:** NTS-KE client and server over GnuTLS,
    cookies, AEAD; privops, the drop to `ntp` with capabilities, seccomp filter levels;
    hostile input across the packet, cmdmon and NTS-KE paths.
@@ -193,8 +219,9 @@ Three tiers, each running the C reference and the port side by side:
    rehearsal on the test VM, then hydra (where `chronyd` runs as `-u ntp -F 2`).
 
 Not planned: other operating systems' `sys_*.c`, `ntp_signd` (Samba, off in hydra's
-build), the NSS and libtomcrypt hash back ends, and the PPS refclock (hydra's build has
-only its empty stub, which is ported).
+build), the NSS and libtomcrypt hash back ends, and the PPS and SENSOR refclocks (PPS is
+off in hydra's build and SENSOR is OpenBSD's; their empty stubs are ported, so either
+refclock is a "not compiled in" error as in C).
 
 ## License
 

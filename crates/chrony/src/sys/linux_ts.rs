@@ -40,6 +40,17 @@ const PTP_CLOCK_GETCAPS: c_ulong = 0x80503d01;
 const PTP_SYS_OFFSET: c_ulong = 0x43403d05;
 const PTP_SYS_OFFSET_PRECISE: c_ulong = 0xc0403d08;
 const PTP_SYS_OFFSET_EXTENDED: c_ulong = 0xc4c03d09;
+const PTP_EXTTS_REQUEST: c_ulong = 0x40103d02;
+const PTP_PIN_SETFUNC: c_ulong = 0x40603d07;
+const PTP_MASK_CLEAR_ALL: c_ulong = 0x3d13;
+const PTP_MASK_EN_SINGLE: c_ulong = 0x40043d14;
+
+pub const PTP_ENABLE_FEATURE: u32 = 1 << 0;
+pub const PTP_RISING_EDGE: u32 = 1 << 1;
+pub const PTP_FALLING_EDGE: u32 = 1 << 2;
+
+pub const PTP_PF_NONE: u32 = 0;
+pub const PTP_PF_EXTTS: u32 = 1;
 
 /// `PTP_MAX_SAMPLES`.
 pub const PTP_MAX_SAMPLES: usize = 25;
@@ -225,6 +236,64 @@ pub fn ptp_sys_offset_precise(fd: c_int) -> Result<(Timespec, Timespec), c_int> 
     Ok((so.device.ts(), so.sys_realtime.ts()))
 }
 
+/// `ioctl(PTP_PIN_SETFUNC)` of a zeroed `struct ptp_pin_desc` with the index,
+/// function and channel.
+pub fn ptp_pin_setfunc(fd: c_int, index: u32, func: u32, chan: u32) -> Result<(), c_int> {
+    #[repr(C)]
+    struct PinDesc {
+        name: [u8; 64],
+        index: u32,
+        func: u32,
+        chan: u32,
+        rsv: [u32; 5],
+    }
+    let mut desc = PinDesc { name: [0; 64], index, func, chan, rsv: [0; 5] };
+    ioctl(fd, PTP_PIN_SETFUNC, (&mut desc as *mut PinDesc).cast())
+}
+
+/// `ioctl(PTP_EXTTS_REQUEST)` of a zeroed `struct ptp_extts_request` with the
+/// channel and flags.
+pub fn ptp_extts_request(fd: c_int, index: u32, flags: u32) -> Result<(), c_int> {
+    #[repr(C)]
+    struct ExttsRequest {
+        index: u32,
+        flags: u32,
+        rsv: [u32; 2],
+    }
+    let mut req = ExttsRequest { index, flags, rsv: [0; 2] };
+    ioctl(fd, PTP_EXTTS_REQUEST, (&mut req as *mut ExttsRequest).cast())
+}
+
+/// `ioctl(PTP_MASK_CLEAR_ALL)`.
+pub fn ptp_mask_clear_all(fd: c_int) -> Result<(), c_int> {
+    ioctl(fd, PTP_MASK_CLEAR_ALL, std::ptr::null_mut())
+}
+
+/// `ioctl(PTP_MASK_EN_SINGLE)` of the channel.
+pub fn ptp_mask_en_single(fd: c_int, channel: c_int) -> Result<(), c_int> {
+    let mut channel = channel;
+    ioctl(fd, PTP_MASK_EN_SINGLE, (&mut channel as *mut c_int).cast())
+}
+
+/// `struct ptp_extts_event`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct ExttsEvent {
+    t: PtpClockTime,
+    index: u32,
+    flags: u32,
+    rsv: [u32; 2],
+}
+
+/// `read()` of a `struct ptp_extts_event`: the timestamp and the channel, or
+/// `None` if the read didn't return a whole event.
+pub fn read_extts_event(fd: c_int) -> Option<(Timespec, c_int)> {
+    let mut event = ExttsEvent::default();
+    // SAFETY: event is valid for writes of its size.
+    let n = unsafe { libc::read(fd, (&mut event as *mut ExttsEvent).cast(), size_of::<ExttsEvent>()) };
+    (n == size_of::<ExttsEvent>() as isize).then(|| (event.t.ts(), event.index as c_int))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +304,10 @@ mod tests {
         assert_eq!(size_of::<EthtoolTsInfo>(), 44);
         assert_eq!(size_of::<HwTstampConfig>(), 12);
         assert_eq!(size_of::<PtpClockTime>(), 16);
+        assert_eq!(size_of::<ExttsEvent>(), 32);
+        // 16 and 96 bytes (struct ptp_extts_request and ptp_pin_desc)
+        assert_eq!((PTP_EXTTS_REQUEST >> 16) & 0x3fff, 16);
+        assert_eq!((PTP_PIN_SETFUNC >> 16) & 0x3fff, 96);
         // The ioctl numbers encode the sizes: 832, 1216 and 64 bytes
         assert_eq!((PTP_SYS_OFFSET >> 16) & 0x3fff, 832);
         assert_eq!((PTP_SYS_OFFSET_EXTENDED >> 16) & 0x3fff, 1216);
