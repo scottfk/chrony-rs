@@ -1292,6 +1292,15 @@ pub fn pipe() -> Result<(c_int, c_int), c_int> {
     Ok((fds[0], fds[1]))
 }
 
+/// `res_init()` (glibc's `__res_init()`).
+pub fn res_init() {
+    unsafe extern "C" {
+        fn __res_init() -> c_int;
+    }
+    // SAFETY: re-reading the resolver's configuration has no preconditions.
+    unsafe { __res_init() };
+}
+
 /// `fork()`: its result.
 pub fn fork() -> libc::pid_t {
     // SAFETY: chronyd is single-threaded when it forks.

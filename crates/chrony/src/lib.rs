@@ -39,6 +39,7 @@ pub mod logging;
 pub mod manual;
 pub mod msg;
 pub mod nameserv;
+pub mod nameserv_async;
 pub mod ntp;
 pub mod ntp_auth;
 pub mod ntp_core;
