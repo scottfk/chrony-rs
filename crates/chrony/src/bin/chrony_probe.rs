@@ -2,15 +2,19 @@
 //! the way the C probe runs the reference's, and prints the same lines, so the tests
 //! can compare the two. Not installed; see probe.c for the usage.
 
+use chrony::addressing::IPADDR_INET4;
 use chrony::addressing::{IPADDR_INET6, IpAddr, IpSockAddr};
 use chrony::addrfilt::AuthTable;
 use chrony::cmdparse::{self, Status};
 use chrony::conf::{self, Consumers, RefclockParameters};
+use chrony::ntp::NtpSample;
 use chrony::quantiles::Quantiles;
+use chrony::samplefilt::SampleFilter;
+use chrony::sourcestats::{SourceStats, SourcestatsReport};
 use chrony::srcparams::SourceParameters;
 use chrony::sys::{self, File};
 use chrony::util::{self, NtpInt64, Timespec, Timeval};
-use chrony::{keys, logging, msg, nameserv, regress};
+use chrony::{keys, local, logging, msg, nameserv, regress, sys_null};
 use std::io::BufRead;
 use std::os::unix::ffi::OsStringExt;
 
@@ -1486,6 +1490,363 @@ fn probe_regress(seed: &[u8], count: &[u8]) -> i32 {
     0
 }
 
+/// probe.c's STATS_BASE: the samples' times start at this fixed time in the past.
+const STATS_BASE: i64 = 1700000000;
+
+fn ts_part(what: &str, ts: &Timespec) -> Vec<u8> {
+    msg!(" ", what, "=", ts.tv_sec, ".", format!("{:09}", ts.tv_nsec))
+}
+
+fn print_sample(what: &str, s: &NtpSample) {
+    out(msg!(
+        "  ",
+        what,
+        ts_part("t", &s.time),
+        " off=",
+        g(s.offset),
+        " pdel=",
+        g(s.peer_delay),
+        " pdisp=",
+        g(s.peer_dispersion),
+        " rdel=",
+        g(s.root_delay),
+        " rdisp=",
+        g(s.root_dispersion),
+        "\n"
+    ));
+}
+
+/// probe.c's make_sample().
+fn make_sample(r: &mut XorShift, t: &mut Timespec, freq: f64, noise: f64, true_asym: f64) -> NtpSample {
+    let mut step = if r.double() < 0.05 { -r.double() * 100.0 } else { 1.0 + r.double() * 1000.0 };
+
+    if r.double() < 0.02 {
+        step = 0.0;
+    }
+    *t = util::add_double_to_timespec(t, step);
+    let offset = freq * (util::timespec_to_double(t) - STATS_BASE as f64) + (r.double() - 0.5) * noise;
+    let peer_delay = 1.0e-4 + r.double() * 1.0e-3 * if r.double() < 0.1 { 100.0 } else { 1.0 };
+    let peer_dispersion = 1.0e-6 + r.double() * 1.0e-5;
+    let root_delay = peer_delay + if r.double() < 0.5 { 0.0 } else { r.double() * 1.0e-2 };
+    let root_dispersion = peer_dispersion + if r.double() < 0.5 { 0.0 } else { r.double() * 1.0e-3 };
+    let offset = offset + true_asym * (peer_delay - 1.0e-4);
+    NtpSample { time: *t, offset, peer_delay, peer_dispersion, root_delay, root_dispersion }
+}
+
+/// probe.c's stats_report().
+fn stats_report(st: &SourceStats, now: &Timespec) {
+    let sr = st.do_source_report(now);
+    let stratum = if sr.zero_stratum { 0 } else { 7 };
+    out(msg!(
+        "  sr ago=",
+        sr.latest_meas_ago,
+        " orig=",
+        g(sr.orig_latest_meas),
+        " meas=",
+        g(sr.latest_meas),
+        " err=",
+        g(sr.latest_meas_err),
+        " stratum=",
+        stratum,
+        "\n"
+    ));
+    let mut ssr = SourcestatsReport::default();
+    st.do_sourcestats_report(&mut ssr, now);
+    out(msg!(
+        "  ssr n=",
+        ssr.n_samples,
+        " runs=",
+        ssr.n_runs,
+        " span=",
+        ssr.span_seconds,
+        " freq=",
+        g(ssr.resid_freq_ppm),
+        " skew=",
+        g(ssr.skew_ppm),
+        " sd=",
+        g(ssr.sd),
+        " off=",
+        g(ssr.est_offset),
+        " err=",
+        g(ssr.est_offset_err),
+        "\n"
+    ));
+    let (lo, hi) = st.get_frequency_range();
+    out(msg!(
+        "  range ",
+        g(lo),
+        " ",
+        g(hi),
+        " asym ",
+        g(st.get_jitter_asymmetry()),
+        " samples ",
+        st.samples(),
+        " min ",
+        st.get_min_samples(),
+        "\n"
+    ));
+}
+
+/// A stream on a new temporary file holding `contents`, rewound.
+fn temp_stream(contents: &[u8]) -> File {
+    let f = sys::tmpfile();
+    f.write(contents);
+    f.rewind();
+    f
+}
+
+/// probe.c's stats_dump().
+fn stats_dump(
+    st: &SourceStats,
+    min_samples: i32,
+    max_samples: i32,
+    min_delay: f64,
+    asymmetry: f64,
+    ip: Option<IpAddr>,
+) {
+    let f = temp_stream(b"");
+    let r = st.save_to_file(f);
+    f.rewind();
+    let mut buf = vec![0u8; 16383];
+    let n = f.read(&mut buf);
+    buf.truncate(n);
+    out(msg!("  save ", r as i32, "\n", buf));
+    f.rewind();
+    let mut st2 = SourceStats::new(0x12345678, ip, min_samples, max_samples, min_delay, asymmetry);
+    let r = st2.load_from_file(f);
+    out(msg!("  load ", r as i32, "\n"));
+    if r {
+        stats_report(&st2, &Timespec { tv_sec: STATS_BASE + 50000000, tv_nsec: 0 });
+    }
+    f.close();
+}
+
+/// probe.c's stats_load_bad().
+fn stats_load_bad(ip: IpAddr) {
+    const BAD: &[&[u8]] = &[
+        b"x\n",
+        b"0 0\n",
+        b"65 0\n",
+        b"2 5000\n1700000001.0 0 0 0 0 0 0\n1700000002.0 0 0 0 0 0 0\n",
+        b"1 0\n4000000000.0 0 0 0 0 0 0\n",
+        b"1 0\n1700000001.0 0 0 2e6 0 0 0\n",
+        b"2 0\n1700000002.0 0 0 0 0 0 0\n1700000001.0 0 0 0 0 0 0\n",
+        b"1 0\n1700000001.0 0 0 0 0 0\n",
+        b"1 0\n1700000001.0 nan 0 0 0 0 0\n",
+        b"1 -7\n  1700000001.5e0\t1e-3 2 3 4 5 6 trailing\n",
+        b"3 0\n1700000001 1e-3 0 1e-4 1e-6 1e-4 1e-6\n1700000002 1e-3 0 1e-4 1e-6 1e-4 1e-6\n1700000003 1e-3 0 1e-4 1e-6 1e-4 1e-6\n",
+    ];
+
+    for (i, b) in BAD.iter().enumerate() {
+        let f = temp_stream(b);
+        let mut st2 = SourceStats::new(0x12345678, Some(ip), 0, 0, 0.0, 1.0);
+        let r = st2.load_from_file(f);
+        out(msg!("  bad ", i, " load ", r as i32, " samples ", st2.samples(), "\n"));
+        f.close();
+    }
+}
+
+fn probe_stats(seed: &[u8], count: &[u8]) -> i32 {
+    const PRECISIONS: [f64; 3] = [1.0e-9, 2.9e-8, 1.0e-6];
+    let parse = |s: &[u8]| std::str::from_utf8(s).ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let mut r = XorShift(parse(seed) | 1);
+    let count = parse(count) as i32;
+
+    // The precision LCL_GetSysPrecisionAsQuantum() gives, and a clock driver for
+    // LCL_ReadCookedTime() (the system's time, as probe.c's stub reads it)
+    let precision = PRECISIONS[(r.next() % 3) as usize];
+    conf::initialise(false, false);
+    conf::parse_line(None, 1, &msg!("clockprecision ", g(precision)));
+    local::initialise();
+    // Without its message, which the C probe's stubs don't print
+    let severity = logging::get_min_severity();
+    logging::set_min_severity(logging::Severity::Warn);
+    sys_null::initialise();
+    logging::set_min_severity(severity);
+
+    let mut ip = IpAddr { family: IPADDR_INET4, ..IpAddr::default() };
+    ip.addr[..4].copy_from_slice(&0xc0a87b01u32.to_ne_bytes());
+
+    let (mut min_samples, mut max_samples, mut has_ip) = (0, 0, false);
+    let (mut min_delay, mut asymmetry, mut freq, mut noise, mut true_asym) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let mut t = Timespec::default();
+    let mut st: Option<SourceStats> = None;
+    let mut spf: Option<SampleFilter> = None;
+
+    for step in 0..count {
+        if st.is_none() || r.double() < 0.01 {
+            min_samples = (r.next() % 70) as i32;
+            max_samples = if !r.next().is_multiple_of(4) { (r.next() % 70) as i32 } else { (r.next() % 3) as i32 };
+            min_delay = if r.double() < 0.8 { 0.0 } else { r.double() * 1.0e-3 };
+            let a = r.next() % 4;
+            asymmetry = if a == 0 {
+                0.0
+            } else if a == 1 {
+                0.3
+            } else {
+                1.0
+            };
+            has_ip = !r.next().is_multiple_of(2);
+            freq = (r.double() - 0.5) * 1.0e-4;
+            noise = if r.double() < 0.1 { 0.0 } else { r.double() * 1.0e-3 };
+            true_asym = if r.double() < 0.5 { 0.0 } else { (r.double() - 0.5) * 1.4 };
+            st = Some(SourceStats::new(
+                0x47505300,
+                has_ip.then_some(ip),
+                min_samples,
+                max_samples,
+                min_delay,
+                asymmetry,
+            ));
+            t = Timespec { tv_sec: STATS_BASE, tv_nsec: 0 };
+            let (a, b) = ((r.next() % 10) as i32, (r.next() % 300) as i32);
+            let c = if r.double() < 0.5 { 0.0 } else { r.double() * 1.0e-3 };
+            spf = Some(SampleFilter::new(a, b, c, r.double() * 1.2 - 0.1));
+            out(msg!(
+                "new min=",
+                min_samples,
+                " max=",
+                max_samples,
+                " mindelay=",
+                g(min_delay),
+                " asym=",
+                g(asymmetry),
+                " ip=",
+                has_ip as i32,
+                " freq=",
+                g(freq),
+                " noise=",
+                g(noise),
+                " true_asym=",
+                g(true_asym),
+                "\n"
+            ));
+        }
+        let (st, spf) = (st.as_mut().unwrap(), spf.as_mut().unwrap());
+
+        let s = make_sample(&mut r, &mut t, freq, noise, true_asym);
+        out(msg!("step ", step, "\n"));
+        print_sample("sample", &s);
+        st.accumulate_sample(&s);
+        let acc = spf.accumulate_sample(&s);
+        out(msg!("  spf acc ", acc as i32, " n ", spf.get_number_of_samples(), " max ", spf.get_max_samples(), "\n"));
+
+        if r.double() < 0.8 {
+            st.do_new_regression();
+            out(msg!("  regression\n"));
+        }
+
+        let now = util::add_double_to_timespec(&t, r.double() * 100.0);
+        match r.next() % 9 {
+            0 => match st.get_selection_data(&now) {
+                Some(d) => out(msg!(
+                    "  sel ",
+                    g(d.offset_lo_limit),
+                    " ",
+                    g(d.offset_hi_limit),
+                    " ",
+                    g(d.root_distance),
+                    " ",
+                    g(d.std_dev),
+                    " ",
+                    g(d.first_sample_ago),
+                    " ",
+                    g(d.last_sample_ago),
+                    "\n"
+                )),
+                None => out(msg!("  sel none\n")),
+            },
+            1 => {
+                if st.samples() > 0 {
+                    let d = st.get_tracking_data();
+                    out(msg!(
+                        ts_part(" trk", &d.ref_time),
+                        " ",
+                        g(d.average_offset),
+                        " ",
+                        g(d.offset_sd),
+                        " ",
+                        g(d.frequency),
+                        " ",
+                        g(d.frequency_sd),
+                        " ",
+                        g(d.skew),
+                        " ",
+                        g(d.root_delay),
+                        " ",
+                        g(d.root_dispersion),
+                        "\n"
+                    ));
+                }
+            }
+            2 => {
+                out(msg!("  predict ", g(st.predict_offset(&now)), " mindelay ", g(st.min_round_trip_delay()), "\n"));
+                if let Some(d) = st.get_delay_test_data(&now) {
+                    out(msg!(
+                        "  delaytest ",
+                        g(d.last_sample_ago),
+                        " ",
+                        g(d.predicted_offset),
+                        " ",
+                        g(d.min_delay),
+                        " ",
+                        g(d.skew),
+                        " ",
+                        g(d.std_dev),
+                        "\n"
+                    ));
+                }
+            }
+            3 => stats_report(st, &now),
+            4 => {
+                let dfreq = (r.double() - 0.5) * 1.0e-5;
+                let doffset = (r.double() - 0.5) * 1.0e-2;
+                out(msg!("  slew ", g(dfreq), " ", g(doffset), "\n"));
+                st.slew_samples(&now, dfreq, doffset);
+                spf.slew_samples(&now, dfreq, doffset);
+            }
+            5 => {
+                let doffset = (r.double() - 0.5) * 1.0e-2;
+                let disp = r.double() * 1.0e-4;
+                out(msg!("  correct ", g(doffset), " disp ", g(disp), "\n"));
+                st.correct_offset(doffset);
+                spf.correct_offset(doffset);
+                st.add_dispersion(disp);
+                spf.add_dispersion(disp);
+            }
+            6 => {
+                if r.double() < 0.2 {
+                    stats_dump(st, min_samples, max_samples, min_delay, asymmetry, has_ip.then_some(ip));
+                }
+            }
+            7 => {
+                if r.double() < 0.05 {
+                    stats_load_bad(ip);
+                }
+            }
+            _ => {
+                if r.double() < 0.05 {
+                    st.reset();
+                    spf.drop_all_samples();
+                    out(msg!("  reset\n"));
+                }
+            }
+        }
+
+        if r.double() < 0.3 {
+            match spf.get_filtered_sample() {
+                Some(f) => print_sample("filtered", &f),
+                None => out(msg!("  filtered none\n")),
+            }
+            out(msg!("  spf disp ", g(spf.get_avg_sample_dispersion()), "\n"));
+            if let Some(f) = spf.get_last_sample() {
+                print_sample("last", &f);
+            }
+        }
+    }
+    0
+}
+
 fn main() {
     let args: Vec<Vec<u8>> = std::env::args_os().map(|a| a.into_vec()).collect();
     logging::initialise();
@@ -1502,6 +1863,8 @@ fn main() {
         probe_layout()
     } else if args.len() >= 4 && args[1] == b"regress" {
         probe_regress(&args[2], &args[3])
+    } else if args.len() >= 4 && args[1] == b"stats" {
+        probe_stats(&args[2], &args[3])
     } else {
         File::stderr().write(b"usage: probe conf|keys|util ...\n");
         2

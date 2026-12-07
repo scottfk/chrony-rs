@@ -24,10 +24,15 @@
  *       COUNT rounds of regress.c's functions and a quantiles.c instance on data
  *       made by a xorshift generator seeded with SEED.
  *
+ *   probe stats SEED COUNT
+ *       COUNT steps of a sourcestats.c instance and a samplefilt.c filter fed with
+ *       generated samples, with every function's results; LCL_ functions are stubs.
+ *
  * Doubles are printed with %.17g, so equal output means equal bits.
  *
  * 20261207 - Added the regress probe (regress.c, quantiles.c) - Claude - scottfk
  * 20261207 - Added the adf util command (addrfilt.c) - Claude - scottfk
+ * 20261207 - Added the stats probe (sourcestats.c, samplefilt.c) - Claude - scottfk
  */
 
 #include "config.h"
@@ -49,6 +54,8 @@
 #include "quantiles.h"
 #include "refclock.h"
 #include "regress.h"
+#include "samplefilt.h"
+#include "sourcestats.h"
 #include "util.h"
 
 /* ---- stubs for the modules conf.c hands its results to ---- */
@@ -1261,6 +1268,281 @@ probe_regress(const char *seed, const char *count)
   return 0;
 }
 
+/* ---- sourcestats.c, samplefilt.c ---- */
+
+static double probe_precision;
+
+double
+LCL_GetSysPrecisionAsQuantum(void)
+{
+  return probe_precision;
+}
+
+void
+LCL_ReadCookedTime(struct timespec *result, double *err)
+{
+  clock_gettime(CLOCK_REALTIME, result);
+  if (err)
+    *err = 0.0;
+}
+
+/* The samples' times start at this fixed time in the past */
+#define STATS_BASE 1700000000
+
+static void
+print_ts(const char *what, const struct timespec *ts)
+{
+  printf(" %s=%lld.%09ld", what, (long long)ts->tv_sec, ts->tv_nsec);
+}
+
+static void
+print_sample(const char *what, const NTP_Sample *s)
+{
+  printf("  %s", what);
+  print_ts("t", &s->time);
+  printf(" off=%.17g pdel=%.17g pdisp=%.17g rdel=%.17g rdisp=%.17g\n", s->offset,
+         s->peer_delay, s->peer_dispersion, s->root_delay, s->root_dispersion);
+}
+
+static void
+make_sample(NTP_Sample *s, struct timespec *t, double freq, double noise, double true_asym)
+{
+  double step = xs_double() < 0.05 ? -xs_double() * 100.0 : 1.0 + xs_double() * 1000.0;
+
+  if (xs_double() < 0.02)
+    step = 0.0;
+  UTI_AddDoubleToTimespec(t, step, t);
+  s->time = *t;
+  s->offset = freq * (UTI_TimespecToDouble(t) - STATS_BASE) + (xs_double() - 0.5) * noise;
+  s->peer_delay = 1.0e-4 + xs_double() * 1.0e-3 * (xs_double() < 0.1 ? 100.0 : 1.0);
+  s->peer_dispersion = 1.0e-6 + xs_double() * 1.0e-5;
+  s->root_delay = s->peer_delay + (xs_double() < 0.5 ? 0.0 : xs_double() * 1.0e-2);
+  s->root_dispersion = s->peer_dispersion + (xs_double() < 0.5 ? 0.0 : xs_double() * 1.0e-3);
+  s->offset += true_asym * (s->peer_delay - 1.0e-4);
+}
+
+static void
+stats_report(SST_Stats st, struct timespec *now)
+{
+  RPT_SourceReport sr;
+  RPT_SourcestatsReport ssr;
+  double lo, hi;
+
+  memset(&sr, 0, sizeof sr);
+  sr.stratum = 7;
+  SST_DoSourceReport(st, &sr, now);
+  printf("  sr ago=%lu orig=%.17g meas=%.17g err=%.17g stratum=%d\n", sr.latest_meas_ago,
+         sr.orig_latest_meas, sr.latest_meas, sr.latest_meas_err, sr.stratum);
+  SST_DoSourcestatsReport(st, &ssr, now);
+  printf("  ssr n=%lu runs=%lu span=%lu freq=%.17g skew=%.17g sd=%.17g off=%.17g err=%.17g\n",
+         ssr.n_samples, ssr.n_runs, ssr.span_seconds, ssr.resid_freq_ppm, ssr.skew_ppm, ssr.sd,
+         ssr.est_offset, ssr.est_offset_err);
+  SST_GetFrequencyRange(st, &lo, &hi);
+  printf("  range %.17g %.17g asym %.17g samples %d min %d\n", lo, hi,
+         SST_GetJitterAsymmetry(st), SST_Samples(st), SST_GetMinSamples(st));
+}
+
+static void
+stats_dump(SST_Stats st, int min_samples, int max_samples, double min_delay, double asymmetry,
+           IPAddr *ip)
+{
+  char buf[16384];
+  FILE *f = tmpfile();
+  SST_Stats st2;
+  size_t n;
+  int r;
+
+  r = SST_SaveToFile(st, f);
+  rewind(f);
+  n = fread(buf, 1, sizeof buf - 1, f);
+  buf[n] = '\0';
+  printf("  save %d\n%s", r, buf);
+  rewind(f);
+  st2 = SST_CreateInstance(0x12345678, ip, min_samples, max_samples, min_delay, asymmetry);
+  r = SST_LoadFromFile(st2, f);
+  printf("  load %d\n", r);
+  if (r) {
+    struct timespec now;
+
+    now.tv_sec = STATS_BASE + 50000000;
+    now.tv_nsec = 0;
+    stats_report(st2, &now);
+  }
+  SST_DeleteInstance(st2);
+  fclose(f);
+}
+
+/* A dump file to load: a saved one changed in one of a few ways */
+static void
+stats_load_bad(SST_Stats st, IPAddr *ip)
+{
+  static const char *const bad[] = {
+    "x\n", "0 0\n", "65 0\n", "2 5000\n1700000001.0 0 0 0 0 0 0\n1700000002.0 0 0 0 0 0 0\n",
+    "1 0\n4000000000.0 0 0 0 0 0 0\n", "1 0\n1700000001.0 0 0 2e6 0 0 0\n",
+    "2 0\n1700000002.0 0 0 0 0 0 0\n1700000001.0 0 0 0 0 0 0\n", "1 0\n1700000001.0 0 0 0 0 0\n",
+    "1 0\n1700000001.0 nan 0 0 0 0 0\n", "1 -7\n  1700000001.5e0\t1e-3 2 3 4 5 6 trailing\n",
+    "3 0\n1700000001 1e-3 0 1e-4 1e-6 1e-4 1e-6\n1700000002 1e-3 0 1e-4 1e-6 1e-4 1e-6\n"
+    "1700000003 1e-3 0 1e-4 1e-6 1e-4 1e-6\n", NULL
+  };
+  int i;
+
+  for (i = 0; bad[i]; i++) {
+    FILE *f = tmpfile();
+    SST_Stats st2 = SST_CreateInstance(0x12345678, ip, 0, 0, 0.0, 1.0);
+    int r;
+
+    fputs(bad[i], f);
+    rewind(f);
+    r = SST_LoadFromFile(st2, f);
+    printf("  bad %d load %d samples %d\n", i, r, SST_Samples(st2));
+    SST_DeleteInstance(st2);
+    fclose(f);
+  }
+  (void)st;
+}
+
+static int
+probe_stats(const char *seed, const char *count)
+{
+  static const double precisions[] = { 1.0e-9, 2.9e-8, 1.0e-6 };
+  static IPAddr ip;
+  int step, min_samples, max_samples, has_ip, r;
+  double min_delay, asymmetry, freq, noise, true_asym = 0.0;
+  struct timespec t, now;
+  NTP_Sample s, f;
+  SST_Stats st = NULL;
+  SPF_Instance spf = NULL;
+
+  xs_state = strtoull(seed, NULL, 10) | 1;
+  probe_precision = precisions[xs_next() % 3];
+  ip.family = IPADDR_INET4;
+  ip.addr.in4 = 0xc0a87b01;
+
+  for (step = 0; step < atoi(count); step++) {
+    if (!st || xs_double() < 0.01) {
+      if (st)
+        SST_DeleteInstance(st);
+      if (spf)
+        SPF_DestroyInstance(spf);
+      min_samples = xs_next() % 70;
+      max_samples = xs_next() % 4 ? (int)(xs_next() % 70) : (int)(xs_next() % 3);
+      min_delay = xs_double() < 0.8 ? 0.0 : xs_double() * 1.0e-3;
+      r = xs_next() % 4;
+      asymmetry = r == 0 ? 0.0 : r == 1 ? 0.3 : 1.0;
+      has_ip = xs_next() % 2;
+      freq = (xs_double() - 0.5) * 1.0e-4;
+      noise = xs_double() < 0.1 ? 0.0 : xs_double() * 1.0e-3;
+      true_asym = xs_double() < 0.5 ? 0.0 : (xs_double() - 0.5) * 1.4;
+      st = SST_CreateInstance(0x47505300, has_ip ? &ip : NULL, min_samples, max_samples,
+                              min_delay, asymmetry);
+      t.tv_sec = STATS_BASE;
+      t.tv_nsec = 0;
+      {
+        int a = xs_next() % 10, b = xs_next() % 300;
+        double c = xs_double() < 0.5 ? 0.0 : xs_double() * 1.0e-3, d = xs_double() * 1.2 - 0.1;
+        spf = SPF_CreateInstance(a, b, c, d);
+      }
+      printf("new min=%d max=%d mindelay=%.17g asym=%.17g ip=%d freq=%.17g noise=%.17g"
+             " true_asym=%.17g\n", min_samples, max_samples, min_delay, asymmetry, has_ip, freq,
+             noise, true_asym);
+    }
+
+    make_sample(&s, &t, freq, noise, true_asym);
+    printf("step %d\n", step);
+    print_sample("sample", &s);
+    SST_AccumulateSample(st, &s);
+    r = SPF_AccumulateSample(spf, &s);
+    printf("  spf acc %d n %d max %d\n", r, SPF_GetNumberOfSamples(spf), SPF_GetMaxSamples(spf));
+
+    if (xs_double() < 0.8) {
+      SST_DoNewRegression(st);
+      printf("  regression\n");
+    }
+
+    UTI_AddDoubleToTimespec(&t, xs_double() * 100.0, &now);
+    switch (xs_next() % 9) {
+      case 0: {
+        double lo, hi, dist, sd, first, last;
+        r = SST_GetSelectionData(st, &now, &lo, &hi, &dist, &sd, &first, &last);
+        if (r)
+          printf("  sel %.17g %.17g %.17g %.17g %.17g %.17g\n", lo, hi, dist, sd, first, last);
+        else
+          printf("  sel none\n");
+        break;
+      }
+      case 1:
+        if (SST_Samples(st) > 0) {
+          struct timespec ref;
+          double off, offsd, fr, frsd, skew, rdel, rdisp;
+          SST_GetTrackingData(st, &ref, &off, &offsd, &fr, &frsd, &skew, &rdel, &rdisp);
+          print_ts(" trk", &ref);
+          printf(" %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", off, offsd, fr, frsd, skew,
+                 rdel, rdisp);
+        }
+        break;
+      case 2: {
+        double ago, pred, mind, skew, sd;
+        printf("  predict %.17g mindelay %.17g\n", SST_PredictOffset(st, &now),
+               SST_MinRoundTripDelay(st));
+        if (SST_GetDelayTestData(st, &now, &ago, &pred, &mind, &skew, &sd))
+          printf("  delaytest %.17g %.17g %.17g %.17g %.17g\n", ago, pred, mind, skew, sd);
+        break;
+      }
+      case 3:
+        stats_report(st, &now);
+        break;
+      case 4: {
+        double dfreq = (xs_double() - 0.5) * 1.0e-5, doffset = (xs_double() - 0.5) * 1.0e-2;
+        printf("  slew %.17g %.17g\n", dfreq, doffset);
+        SST_SlewSamples(st, &now, dfreq, doffset);
+        SPF_SlewSamples(spf, &now, dfreq, doffset);
+        break;
+      }
+      case 5: {
+        double doffset = (xs_double() - 0.5) * 1.0e-2, disp = xs_double() * 1.0e-4;
+        printf("  correct %.17g disp %.17g\n", doffset, disp);
+        SST_CorrectOffset(st, doffset);
+        SPF_CorrectOffset(spf, doffset);
+        SST_AddDispersion(st, disp);
+        SPF_AddDispersion(spf, disp);
+        break;
+      }
+      case 6:
+        if (xs_double() < 0.2)
+          stats_dump(st, min_samples, max_samples, min_delay, asymmetry, has_ip ? &ip : NULL);
+        break;
+      case 7:
+        if (xs_double() < 0.05)
+          stats_load_bad(st, &ip);
+        break;
+      case 8:
+        if (xs_double() < 0.05) {
+          SST_ResetInstance(st);
+          SPF_DropSamples(spf);
+          printf("  reset\n");
+        }
+        break;
+    }
+
+    if (xs_double() < 0.3) {
+      r = SPF_GetFilteredSample(spf, &f);
+      if (r)
+        print_sample("filtered", &f);
+      else
+        printf("  filtered none\n");
+      printf("  spf disp %.17g\n", SPF_GetAvgSampleDispersion(spf));
+      if (SPF_GetLastSample(spf, &f))
+        print_sample("last", &f);
+    }
+  }
+
+  if (st)
+    SST_DeleteInstance(st);
+  if (spf)
+    SPF_DestroyInstance(spf);
+  return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1278,6 +1560,8 @@ main(int argc, char **argv)
     return probe_layout();
   if (argc >= 4 && !strcmp(argv[1], "regress"))
     return probe_regress(argv[2], argv[3]);
+  if (argc >= 4 && !strcmp(argv[1], "stats"))
+    return probe_stats(argv[2], argv[3]);
 
   fprintf(stderr, "usage: probe conf|keys|util ...\n");
   return 2;

@@ -256,3 +256,17 @@ pub struct PacketInfo {
     pub auth_mode: NtpAuthMode,
     pub mac: MacInfo,
 }
+
+/// `NTP_Sample`: a sample of a source's offset. `time` is the local time at which
+/// the sample is to be considered to have been made and `offset` is the offset at
+/// that time (positive: the local clock is slow relative to the source).
+/// `root_delay`/`root_dispersion` include `peer_delay`/`peer_dispersion`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NtpSample {
+    pub time: crate::util::Timespec,
+    pub offset: f64,
+    pub peer_delay: f64,
+    pub peer_dispersion: f64,
+    pub root_delay: f64,
+    pub root_dispersion: f64,
+}

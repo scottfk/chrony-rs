@@ -41,7 +41,9 @@ sources, the way chrony's simulation scenarios run theirs. In all 62 scenarios w
 a server, Rust's gives the C clients the same packets, logs and `chronyc` output as C's,
 and so it does to a scripted node's hostile packets, MACs, extension fields and remote
 commands. Configuring sources, refclocks, the RTC driver, `tempcomp` or an NTS server
-still exits with a "not supported yet" message until its phase. The plan and its status live in the [roadmap](#roadmap)
+still exits with a "not supported yet" message until its phase. Phase 4 (sources and
+the client side) is in progress: `sourcestats.c` and `samplefilt.c` are ported and
+checked against C's on generated sample streams. The plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
@@ -144,9 +146,12 @@ Three tiers, each running the C reference and the port side by side:
    command. The daemon's life cycle (`tests/diff_chronyd.rs`) is compared outside the
    simulation. A mutation check (23 deliberate bugs) is caught except where the code
    can't be reached without sources or NTS. The seccomp filter waits for phase 7.
-4. **Sources and the client side:** `ntp_core.c`'s client, peer and broadcast modes,
-   `ntp_sources.c`, sample filtering, regression, source statistics, selection and
-   combining, source states; the scenarios run with every node Rust's.
+4. **Sources and the client side** (*in progress*): `ntp_core.c`'s client, peer and
+   broadcast modes, `ntp_sources.c`, sample filtering, regression, source statistics,
+   selection and combining, source states; the scenarios run with every node Rust's
+   (each node whose configuration needs a later phase stays C's). Done so far:
+   `sourcestats.c` and `samplefilt.c`, compared with C's through the probes on
+   generated sample streams (`probe stats`).
 5. **Clock:** steps, `makestep`, leap seconds, temperature compensation, `rtcsync` and
    the RTC driver, drift file, statistics logs; `cmdmon.c` complete.
 6. **Refclocks and hardware timestamping:** SHM, SOCK, PHC and RTC refclocks (PPS is off

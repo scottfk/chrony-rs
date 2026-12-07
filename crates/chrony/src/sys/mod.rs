@@ -152,11 +152,25 @@ impl File {
         (n == 1).then_some(a)
     }
 
+    /// `rewind(f)`.
+    pub fn rewind(self) {
+        // SAFETY: self is a live stream.
+        unsafe { libc::rewind(self.0) };
+    }
+
     /// `fclose(f)`.
     pub fn close(self) {
         // SAFETY: self is a live stream, not used again by the caller.
         unsafe { libc::fclose(self.0) };
     }
+}
+
+/// `tmpfile()`: a stream on a new temporary file (removed when closed).
+pub fn tmpfile() -> File {
+    // SAFETY: tmpfile() takes nothing; the stream is checked.
+    let f = unsafe { libc::tmpfile() };
+    assert!(!f.is_null(), "tmpfile() failed");
+    File(f)
 }
 
 /// `fdopen(fd, mode)`.

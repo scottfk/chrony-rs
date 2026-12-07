@@ -1,9 +1,12 @@
 /*
+ * 20261207 - Keep a copy of each node's configuration and arguments - Claude - scottfk
+ *
  * The simulation runner's CLKNETSIM_CLIENT_WRAPPER (tests/diff_sim.rs).
  *
  * clknetsim's start_client runs every node as `$CLKNETSIM_CLIENT_WRAPPER chronyd
  * ARGS...`. For a chronyd node this picks the C or the Rust chronyd, records the
- * choice, and has clknetsim dump the node's packets to tmp/pcap.NODE.RUN (relative to
+ * choice, keeps a copy of its configuration and arguments in SIM_STATE/conf.NODE.RUN,
+ * and has clknetsim dump the node's packets to tmp/pcap.NODE.RUN (relative to
  * the scenario's directory); anything else runs as it is.
  *
  * It's built as `strace-sim`, and the name matters: it runs with clknetsim.so
@@ -135,6 +138,28 @@ main(int argc, char **argv)
   snprintf(path, sizeof path, "%s/nodes", state);
   if (!(f = fopen(path, "a")) || fprintf(f, "node %s run %d %s\n", node, run, impl) < 0 ||
       fclose(f)) {
+    perror(path);
+    return 100;
+  }
+
+  snprintf(path, sizeof path, "%s/conf.%s.%d", state, node, run);
+  if (!(f = fopen(path, "w"))) {
+    perror(path);
+    return 100;
+  }
+  for (i = 1; i < argc; i++)
+    fprintf(f, "%s%s", i > 1 ? " " : "# ", argv[i]);
+  fprintf(f, "\n");
+  if (conf) {
+    FILE *c = fopen(conf, "r");
+    char line[4096];
+
+    while (c && fgets(line, sizeof line, c))
+      fputs(line, f);
+    if (c)
+      fclose(c);
+  }
+  if (fclose(f)) {
     perror(path);
     return 100;
   }

@@ -82,6 +82,8 @@ const PROBE_OBJECTS: &[&str] = &[
     "regress.o",
     "quantiles.o",
     "addrfilt.o",
+    "sourcestats.o",
+    "samplefilt.o",
 ];
 
 /// Build the C probe once (per test process) into target/difftest/.tools.

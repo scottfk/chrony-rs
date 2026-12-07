@@ -198,3 +198,17 @@ fn addrfilt_fuzz() {
     }
     compare_all(&cases);
 }
+
+/// sourcestats.c and samplefilt.c on generated sample streams: regressions over
+/// pruned registers and runs samples, fixed and estimated asymmetry, minimum delays,
+/// out-of-order and repeated sample times, slews, offset corrections, dispersion,
+/// selection, tracking and report data, filtering with every combine ratio, and dump
+/// files saved, reloaded and corrupted.
+#[test]
+fn sourcestats_and_samplefilt() {
+    let cases: Vec<Case> = ["1", "3", "4", "7", "42", "99", "1000003", "18446744073709551557"]
+        .iter()
+        .map(|seed| Case::new(&format!("stats_{seed}"), Prog::Probe).args(["stats", seed, "3000"]))
+        .collect();
+    compare_all(&cases);
+}
