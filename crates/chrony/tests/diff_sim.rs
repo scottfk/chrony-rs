@@ -1,6 +1,6 @@
 //! chrony's own simulation scenarios (the reference's `test/simulation`), run under
 //! clknetsim with every node C's `chronyd` and then with every node Rust's that
-//! doesn't need a later phase (refclocks, NTS). `chronyc`
+//! doesn't need a later phase (NTS). `chronyc`
 //! is C's in both runs, so anything a Rust node does differently shows in its own
 //! logs and packets and in what the other nodes measure.
 //!
@@ -98,7 +98,7 @@ fn tools() -> &'static Path {
             .args(["-O2", "-Wall", "-Wextra", "-Werror", "-o"])
             .arg(&tmp)
             .arg(manifest_dir().join("tests/tools/ntp-script.c"))
-            .arg("-lnettle")
+            .args(["-lnettle", "-lm"])
             .status()
             .unwrap();
         assert!(status.success(), "building ntp-script failed");
@@ -196,9 +196,9 @@ fn match_at(pat: &[u8], s: &[u8]) -> bool {
     true
 }
 
-/// The scenarios whose nodes all need a later phase (refclocks, NTS), so they
+/// The scenarios whose nodes all need a later phase (NTS), so they
 /// run only C's chronyd.
-const C_ONLY: &[&str] = &["124-tai"];
+const C_ONLY: &[&str] = &[];
 
 /// What a scenario run left.
 struct SimRun {

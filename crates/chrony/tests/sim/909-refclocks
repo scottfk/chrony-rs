@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261207 - Lock limit, pulse period, local maxlockage, dpoll clamp, root distance, pps stratum and step cases from the mutation check - Claude - scottfk
+#
+# Reference clocks the upstream scenarios leave out: the SOCK driver getting real
+# samples and pulses (from tests/tools/ntp-script over clknetsim's Unix sockets),
+# with bad ones among them (magic, length, timestamp, offset, leap, age); the pps,
+# lock, width and local options; and the names and lock checks of many refclocks.
+# chronyc reports the refclocks and changes an offset. In clknetsim a node's bound
+# Unix sockets are numbered from 1, and the refclocks bind theirs before the
+# command socket.
+
+. ./test.common
+. ./script.common
+
+test_start "SOCK refclock samples, pulses, locking and local mode"
+
+check_config_h 'FEAT_REFCLOCK 1' || test_skip
+check_config_h 'FEAT_CMDMON 1' || test_skip
+
+export CLKNETSIM_UNIX_SUBNET=2
+
+# keep NAME: the refclocks log of the last run as tmp/refclocks.NAME
+keep() {
+	mv tmp/refclocks.log tmp/refclocks.$1
+}
+
+# Samples to SCK1 (port 1) with a varying offset; samples made pulses by the pps
+# option to PPS2 (port 2), and every fifth a pulse over a second off; pulses to
+# LCK1 (port 3), locked to SCK1, sometimes near or off the pulse width; then the
+# bad samples, then good ones again.
+script="timeout 0.1"
+for i in $(seq 1 30); do
+	script+="
+unix 1 1
+sock 0.00$[i % 3 + 1] 0 0 -0.01
+unix 1 2
+sock $([ $[i % 5] -eq 0 ] && echo 1.3 1 || echo 0.3 0) 0 -0.01
+unix 1 3
+sock $(case $[i % 7] in 0) echo 0.08;; 3) echo 0.045;; *) echo 0.0008;; esac) 1 0 -0.01
+wait 1"
+done
+script+="
+unix 1 1
+echo bad magic
+sock 0.001 0 0 -0.01 12345678
+echo short, long
+sock 0.001 0 0 -0.01 534f434b 36
+sock 0.001 0 0 -0.01 534f434b 48
+echo microseconds out of range
+sock 0.001 0 0 -0.01 534f434b 40 1000000
+echo insane offset
+sock 1e10 0 0 -0.01
+echo leap insert, then a bad leap
+sock 0.001 0 1 -0.01
+wait 1
+sock 0.001 0 7 -0.01
+echo too old, from the future
+sock 0.001 0 0 -20
+sock 0.001 0 0 5
+wait 1"
+for i in $(seq 1 20); do
+	script+="
+unix 1 1
+sock 0.00$[i % 2 + 1] 0 0 -0.01
+unix 1 3
+sock 0.0008 1 0 -0.01
+wait 1"
+done
+
+limit=100
+run_script sock "
+refclock SOCK /sock/a refid SCK1 poll 2 filter 4 delay 0.002 offset 0.0005 precision 1e-6 stratum 2
+refclock SOCK /sock/b pps rate 2 poll 2 noselect refid PPS2
+refclock SOCK /sock/c lock SCK1 width 0.1 maxlockage 2 poll 2 noselect refid LCK1
+logdir tmp
+log refclocks" "$script" 40 "-h /clknetsim/unix/1:4" "sources
+sourcestats
+selectdata
+offset SCK1 0.0002
+offset NONE 0.1
+selectopts PPS2 +prefer
+sources -v" || test_fail
+keep sock
+
+# Pulses in local mode (maxlockage at least 3), with a gap the lock survives and
+# a longer one that loses it
+script="timeout 0.1
+unix 1 1"
+for i in $(seq 1 60); do
+	[ $i -ge 30 ] && [ $i -lt 40 ] && { script+="
+wait 1"; continue; }
+	script+="
+sock 0.00$[i % 3 + 1] 1 0 -0.01
+wait $([ $i -eq 15 ] && echo 2.5 || echo 1)"
+done
+
+limit=80
+run_script local "
+refclock SOCK /sock/l local refid LOC1 poll 2
+logdir tmp
+log refclocks tracking" "$script" 70 "-h /clknetsim/unix/1:2" "sources
+tracking" || test_fail
+keep local
+mv tmp/tracking.log tmp/tracking.local
+
+# Eleven refclocks named by the driver and their index (SOC0 ... SO10), locks to
+# them, to themselves and to nothing, and a lock to a polled refclock older than
+# its polling interval
+conf=""
+for i in $(seq 0 10); do
+	conf+="refclock SOCK /sock/$i noselect
+"
+done
+conf+="refclock SOCK /sock/x lock SO10 refid LCKA noselect
+refclock SOCK /sock/y lock LCKB refid LCKB noselect
+refclock SOCK /sock/z lock NONE refid LCKC noselect
+refclock SHM 0 dpoll 5 poll 4 noselect
+refclock SHM 1:perm=0644 lock SH14 maxlockage 2 rate 1 noselect
+refclock SHM 2 dpoll 6 poll 4 noselect
+refclock SHM 3 lock SH14 maxlockage 20 noselect"
+
+limit=40
+run_script names "$conf" "wait 1" 30 "-h /clknetsim/unix/1:15" "sources" || test_fail
+
+[ "$(grep -c 'Invalid lock refid' tmp/server.names)" -eq 2 ] || test_fail
+grep -q 'SH15 maxlockage too small for SH14' tmp/server.names || test_fail
+# SH14's dpoll is limited to its poll (16 s), which a maxlockage of 20 s covers
+grep -q 'SH17 maxlockage' tmp/server.names && test_fail
+
+# Pulses without a lock need a synchronized clock with a root distance under half
+# their interval: they're taken while the local reference is in use, and dropped
+# once DLY1, with its delay of 1.2 s, is selected
+script="timeout 0.1"
+for i in $(seq 1 30); do
+	script+="
+unix 1 1
+sock 0.001 0 0 -0.01
+unix 1 2
+sock 0.2 1 0 -0.01
+wait 1"
+done
+
+limit=40
+run_script distance "
+refclock SOCK /sock/d refid DLY1 delay 1.2 poll 2
+refclock SOCK /sock/p pps refid PPS3 poll 2 noselect
+logdir tmp
+log refclocks" "$script" || test_fail
+keep distance
+
+# A selectable pulse refclock with only the local reference: its stratum is one
+# below the local reference's, then one below ours once it's selected
+script="timeout 0.1
+unix 1 1"
+for i in $(seq 1 40); do
+	script+="
+sock 0.00$[i % 3 + 1] 1 0 -0.01
+wait 1"
+done
+
+limit=45
+run_script pps-local "
+refclock SOCK /sock/p pps refid PPS4 poll 2
+logdir tmp
+log refclocks" "$script" 35 "-h /clknetsim/unix/1:2" "sources
+tracking" || test_fail
+keep pps-local
+
+# A step by makestep while a refclock's filter holds samples, which are slewed
+# (only an unknown step drops them)
+script="timeout 0.1"
+for i in $(seq 1 30); do
+	script+="
+unix 1 1
+sock 2.0 0 0 -0.01
+unix 1 2
+sock 2.0$[i % 3] 0 0 -0.01
+wait 1"
+done
+
+limit=40
+run_script step "
+refclock SOCK /sock/s refid STP1 poll 3
+refclock SOCK /sock/t refid STP2 poll 4 noselect
+makestep 1 -1
+logdir tmp
+log refclocks" "$script" || test_fail
+keep step
+
+test_pass

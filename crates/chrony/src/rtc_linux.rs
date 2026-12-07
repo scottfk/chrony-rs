@@ -662,15 +662,15 @@ pub fn check_interrupt(fd: i32) -> i32 {
 }
 
 /// `RTC_Linux_ReadTimeAfterInterrupt()`: the RTC time (-1 on an error) and the
-/// cooked system time of the interrupt.
-pub fn read_time_after_interrupt(fd: i32, utc: bool) -> (i64, Timespec) {
-    let (sys_time_cooked, _, _) = sched::get_last_event_time();
+/// cooked and raw system times of the interrupt.
+pub fn read_time_after_interrupt(fd: i32, utc: bool) -> (i64, Timespec, Timespec) {
+    let (sys_time_cooked, _, sys_time_raw) = sched::get_last_event_time();
 
     match sysrtc::read_time(fd) {
-        Ok(rtc_raw) => (t_from_rtc(&rtc_raw, utc), sys_time_cooked),
+        Ok(rtc_raw) => (t_from_rtc(&rtc_raw, utc), sys_time_cooked, sys_time_raw),
         Err(e) => {
             log!(Err, "Could not read time from ", rtc_device(), " : ", sys::strerror(e));
-            (-1, sys_time_cooked)
+            (-1, sys_time_cooked, sys_time_raw)
         }
     }
 }
@@ -692,7 +692,7 @@ fn read_from_device(_fd: i32, _event: i32) {
     }
 
     let utc = st(|s| s.rtc_on_utc);
-    let (rtc_t, sys_time) = read_time_after_interrupt(fd, utc);
+    let (rtc_t, sys_time, _) = read_time_after_interrupt(fd, utc);
     let error = rtc_t == -1;
 
     if !error {
@@ -777,8 +777,8 @@ pub fn write_parameters() -> RtcStatus {
 
 /// `RTC_Linux_ReadTimeNow()`: the RTC time (-1 on an error), read until two
 /// readings agree on the second (the RTC may update itself during the first), and
-/// the cooked system time after it.
-pub fn read_time_now(fd: i32, utc: bool) -> (i64, Timespec) {
+/// the system time after it, raw (`old_sys_raw`) or cooked (`old_sys_cooked`).
+pub fn read_time_now(fd: i32, utc: bool, raw: bool) -> (i64, Timespec) {
     let rtc_raw = loop {
         let r = sysrtc::read_time(fd).and_then(|r1| sysrtc::read_time(fd).map(|r2| (r1, r2)));
         match r {
@@ -789,9 +789,9 @@ pub fn read_time_now(fd: i32, utc: bool) -> (i64, Timespec) {
     };
 
     // Read system clock
-    let (old_sys_cooked, _) = local::read_cooked_time();
+    let old_sys_time = if raw { local::read_raw_time() } else { local::read_cooked_time().0 };
 
-    (rtc_raw.map_or(-1, |r| t_from_rtc(&r, utc)), old_sys_cooked)
+    (rtc_raw.map_or(-1, |r| t_from_rtc(&r, utc)), old_sys_time)
 }
 
 /// `RTC_Linux_TimePreInit()`: sets the system clock from the RTC, as `hwclock -s`
@@ -809,7 +809,7 @@ pub fn time_pre_init(driftfile_time: i64) -> bool {
     };
 
     let utc = st(|s| s.rtc_on_utc);
-    let (rtc_t, old_sys_time) = read_time_now(fd, utc);
+    let (rtc_t, old_sys_time) = read_time_now(fd, utc, false);
 
     sys::close(fd);
 

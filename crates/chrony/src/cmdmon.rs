@@ -1,7 +1,6 @@
 //! `cmdmon.c`: the command and monitoring server for chronyc.
 //!
-//! Every request is handled. Reference clocks come in a later phase: a
-//! configuration with one is fatal, so no source is a refclock.
+//! Every request is handled.
 
 use crate::addressing::{INVALID_IF_INDEX, IPADDR_INET4, IPADDR_INET6, IPADDR_UNSPEC, IpAddr, IpSockAddr};
 use crate::addrfilt::AuthTable;
@@ -14,7 +13,7 @@ use crate::sourcestats::SourcestatsReport;
 use crate::srcparams::{Connectivity, SourceParameters};
 use crate::util;
 use crate::{
-    debug_log, keys, local, log, log_fatal, logging, manual, msg, ntp_core, ntp_sources, nts_ke_server, pktlength,
+    debug_log, keys, local, log, logging, manual, msg, ntp_core, ntp_sources, nts_ke_server, pktlength, refclock,
     reference, rtc, sched, smooth, sources,
 };
 use std::cell::RefCell;
@@ -83,8 +82,8 @@ impl conf::Consumers for DaemonConsumers {
         ntp_sources::status_to_string(status)
     }
 
-    fn rcl_add_refclock(&mut self, _: &RefclockParameters) {
-        log_fatal!("Reference clocks not supported yet");
+    fn rcl_add_refclock(&mut self, params: &RefclockParameters) {
+        refclock::add_refclock(params);
     }
 
     fn ncr_add_broadcast_destination(&mut self, ip: &IpAddr, port: u16, interval: i32) {
@@ -352,8 +351,11 @@ fn handle_modify_offset(request: &CmdRequest, reply: &mut CmdReply) {
     let ip_addr = ip_from_wire(r.address);
     let offset = unfl(r.new_offset);
 
-    // RCL_ModifyOffset() finds no refclock
-    if ip_addr.family == IPADDR_UNSPEC || !ntp_sources::modify(&ip_addr, |d| ntp_core::modify_offset(d, offset)) {
+    let ref_id = ntohl(r.ref_id);
+
+    if (ip_addr.family != IPADDR_UNSPEC && !ntp_sources::modify(&ip_addr, |d| ntp_core::modify_offset(d, offset)))
+        || (ip_addr.family == IPADDR_UNSPEC && !refclock::modify_offset(ref_id, offset))
+    {
         status(reply, STT_NOSUCHSOURCE);
     }
 }
@@ -550,7 +552,14 @@ fn handle_source_data(request: &CmdRequest, reply: &mut CmdReply) {
             report.poll = poll;
             report.mode = mode;
         }
-        // RCL_ReportSource(): there are no refclocks
+        Some(sources::SrcType::Refclock) => {
+            if report.ip_addr.family != IPADDR_INET4 {
+                return;
+            }
+            let Some((poll, mode)) = refclock::report_source(report.ip_addr.in4()) else { return };
+            report.poll = poll;
+            report.mode = mode;
+        }
         _ => return,
     }
 

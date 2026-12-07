@@ -9,6 +9,7 @@ use std::ffi::{CStr, CString, c_char, c_double, c_int, c_long, c_uint, c_ulong, 
 pub mod linux_ts;
 pub mod nettle;
 pub mod rtc;
+pub mod shm;
 
 pub use libc::{gid_t, mode_t, uid_t};
 
@@ -325,6 +326,26 @@ pub fn stat(path: &[u8]) -> Result<Stat, c_int> {
         return Err(errno());
     }
     Ok(Stat { mode: st.st_mode, uid: st.st_uid, gid: st.st_gid, mtime: st.st_mtime })
+}
+
+/// `fstat(fd)`: the minor device number if it's a character device, `None` if it
+/// isn't one or `fstat()` failed.
+pub fn fstat_chr_minor(fd: c_int) -> Option<c_uint> {
+    // SAFETY: an all-zero struct stat is a valid value to be overwritten.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: st is a valid buffer.
+    if unsafe { libc::fstat(fd, &mut st) } < 0 || st.st_mode & libc::S_IFMT != libc::S_IFCHR {
+        return None;
+    }
+    Some(libc::minor(st.st_rdev))
+}
+
+/// `poll()` of one descriptor for input with no timeout: whether it returned 1 with
+/// exactly `POLLIN` in `revents`.
+pub fn poll_in_now(fd: c_int) -> bool {
+    let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: pfd is one valid pollfd.
+    unsafe { libc::poll(&mut pfd, 1, 0) == 1 && pfd.revents == libc::POLLIN }
 }
 
 /// `fcntl(fd, F_GETFD)`.
@@ -1397,6 +1418,12 @@ pub fn chdir(path: &[u8]) -> bool {
 pub fn waitpid(pid: libc::pid_t) {
     // SAFETY: a NULL status pointer is allowed.
     unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+}
+
+/// `recv(fd, buf, len, flags)`: its result.
+pub fn recv(fd: c_int, buf: &mut [u8], flags: c_int) -> isize {
+    // SAFETY: buf is valid for writes of its length.
+    unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), flags) }
 }
 
 /// `read(fd, buf, len)`: its result.

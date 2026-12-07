@@ -1,23 +1,29 @@
 # 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261207 - run_script can run chronyc on node 3 - Claude - scottfk
 #
 # For the scripted scenarios (9xx-*): a chronyd server on node 1 (with the
 # configuration of start_client, so the runner's wrapper picks C or Rust as in
 # chrony's scenarios) and tests/tools/ntp-script on node 2 sending it packets.
 # Sourced after test.common.
 
-# run_script NAME SERVER_CONF SCRIPT: run one simulation, keeping the server's
-# log and the script's output as tmp/server.NAME and tmp/script.NAME.
+# run_script NAME SERVER_CONF SCRIPT [CHRONYC_START CHRONYC_OPTIONS CHRONYC_COMMANDS]:
+# run one simulation, keeping the server's log and the script's output as
+# tmp/server.NAME and tmp/script.NAME. With CHRONYC_START, chronyc runs the
+# commands on node 3 at that time, its output kept as tmp/chronyc.NAME.
 run_script() {
-	local name=$1 conf=$2 script=$3 i j
+	local name=$1 conf=$2 script=$3 chronyc_start=$4 chronyc_options=$5 chronyc_commands=$6
+	local i j nodes=2
 
 	test_message 1 1 "$name:"
 
-	for i in 1 2; do
-		for j in 1 2; do
+	[ -n "$chronyc_start" ] && nodes=3
+
+	for i in $(seq 1 $nodes); do
+		for j in $(seq 1 $nodes); do
 			echo "node${i}_delay${j} = $(get_delay_expr up)"
 		done
 		echo "node${i}_offset = 0.0"
-		echo "node${i}_start = 0.0"
+		echo "node${i}_start = $([ $i -eq 3 ] && echo $chronyc_start || echo 0.0)"
 	done > tmp/conf
 
 	printf '%s\n' "$script" > tmp/script.$name.in
@@ -30,8 +36,13 @@ $conf" "" "" || { test_error; return 1; }
 	client_pids="$client_pids $!"
 	disown $!
 
-	run_simulation 2 || return 1
+	if [ -n "$chronyc_start" ]; then
+		start_client 3 chronyc "$chronyc_commands" "" "$chronyc_options" || { test_error; return 1; }
+	fi
+
+	run_simulation $nodes || return 1
 
 	mv tmp/log.1 tmp/server.$name
+	[ -z "$chronyc_start" ] || mv tmp/log.3 tmp/chronyc.$name
 	grep -q '^done$' tmp/script.$name || { test_bad; return 1; }
 }

@@ -417,3 +417,50 @@ pub fn get_phc_readings_in_mode(
     }
     Vec::new()
 }
+
+/// `SYS_Linux_SetPHCExtTimestamping()`: assigns the pin to the channel's external
+/// timestamping (no pin if negative) and enables or disables it.
+pub fn set_phc_ext_timestamping(fd: i32, pin: i32, channel: i32, rising: bool, falling: bool, enable: bool) -> bool {
+    let func = if enable { linux_ts::PTP_PF_EXTTS } else { linux_ts::PTP_PF_NONE };
+
+    if pin >= 0
+        && let Err(e) = linux_ts::ptp_pin_setfunc(fd, pin as u32, func, channel as u32)
+    {
+        debug_log!("ioctl(", "PTP_PIN_SETFUNC", ") failed : ", sys::strerror(e));
+        return false;
+    }
+
+    let flags = (if enable { linux_ts::PTP_ENABLE_FEATURE } else { 0 })
+        | (if rising { linux_ts::PTP_RISING_EDGE } else { 0 })
+        | (if falling { linux_ts::PTP_FALLING_EDGE } else { 0 });
+
+    if let Err(e) = linux_ts::ptp_extts_request(fd, channel as u32, flags) {
+        debug_log!("ioctl(", "PTP_EXTTS_REQUEST", ") failed : ", sys::strerror(e));
+        return false;
+    }
+
+    // Disable events from other channels on this descriptor
+    if let Err(e) = linux_ts::ptp_mask_clear_all(fd) {
+        debug_log!("ioctl(", "PTP_MASK_CLEAR_ALL", ") failed : ", sys::strerror(e));
+    } else if let Err(e) = linux_ts::ptp_mask_en_single(fd, channel) {
+        debug_log!("ioctl(", "PTP_MASK_EN_SINGLE", ") failed : ", sys::strerror(e));
+    }
+
+    true
+}
+
+/// `SYS_Linux_ReadPHCExtTimestamp()`: the timestamp and channel of an event.
+pub fn read_phc_ext_timestamp(fd: i32) -> Option<(Timespec, i32)> {
+    // Make sure the read will not block in case we have multiple
+    // descriptors of the same PHC (O_NONBLOCK does not work)
+    if !sys::poll_in_now(fd) {
+        debug_log!("Missing PHC extts event");
+        return None;
+    }
+
+    let event = linux_ts::read_extts_event(fd);
+    if event.is_none() {
+        debug_log!("Could not read PHC extts event");
+    }
+    event
+}
