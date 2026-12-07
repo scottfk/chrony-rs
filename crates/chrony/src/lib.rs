@@ -55,6 +55,7 @@ pub mod refclock;
 pub mod reference;
 pub mod regress;
 pub mod rtc;
+pub mod rtc_linux;
 pub mod samplefilt;
 pub mod sched;
 pub mod smooth;

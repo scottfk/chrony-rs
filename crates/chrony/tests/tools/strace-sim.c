@@ -1,6 +1,7 @@
 /*
  * 20261207 - Keep a copy of each node's configuration and arguments - Claude - scottfk
  * 20261207 - Run every node with Rust unless it needs a later phase - Claude - scottfk
+ * 20261207 - The RTC driver and tempcomp are ported: their nodes run Rust - Claude - scottfk
  *
  * The simulation runner's CLKNETSIM_CLIENT_WRAPPER (tests/diff_sim.rs).
  *
@@ -19,7 +20,7 @@
  *
  * Environment (set by the runner):
  *   SIM_IMPL          c, or rust to run with the Rust chronyd every node that
- *                     doesn't need a later phase (refclocks, the RTC, tempcomp, NTS)
+ *                     doesn't need a later phase (refclocks, NTS)
  *   SIM_C_CHRONYD, SIM_RUST_CHRONYD   the two chronyds
  *   SIM_STATE         a directory for the run counters and the `nodes` record
  */
@@ -55,13 +56,13 @@ next_word(char **s)
   return w;
 }
 
-/* Whether the configuration needs what a later phase ports: a reference clock, the
-   RTC driver, temperature compensation, an NTS server or NTS sources */
+/* Whether the configuration needs what a later phase ports: a reference clock, an
+   NTS server or NTS sources */
 static int
 needs_later_phase(const char *conf)
 {
   static const char *const directives[] = {
-    "refclock", "rtcfile", "tempcomp", "ntsservercert", "ntsserverkey", NULL
+    "refclock", "ntsservercert", "ntsserverkey", NULL
   };
   char line[4096], *s, *w;
   int i;
@@ -100,7 +101,7 @@ main(int argc, char **argv)
 {
   const char *conf = NULL, *impl = "c", *state, *node;
   char path[4096], pcap[256];
-  int i, run = 0, rtc = 0;
+  int i, run = 0;
   FILE *f;
 
   if (argc < 2) {
@@ -115,15 +116,12 @@ main(int argc, char **argv)
     return 127;
   }
 
-  for (i = 2; i < argc; i++) {
-    if (i + 1 < argc && !strcmp(argv[i], "-f"))
+  for (i = 2; i + 1 < argc; i++) {
+    if (!strcmp(argv[i], "-f"))
       conf = argv[i + 1];
-    /* The RTC driver sets the time from the RTC */
-    if (!strcmp(argv[i], "-s"))
-      rtc = 1;
   }
 
-  if (!strcmp(env("SIM_IMPL"), "rust") && conf && !rtc && !needs_later_phase(conf))
+  if (!strcmp(env("SIM_IMPL"), "rust") && conf && !needs_later_phase(conf))
     impl = "rust";
 
   state = env("SIM_STATE");

@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261207 - Keep every run's logs; trim at the end of the run; autotrim - Claude - scottfk
+#
+# The RTC driver and temperature compensation beyond what 145-rtc and 134-log
+# take them through: an RTC on local time in a zone with daylight saving time
+# (clknetsim's RTC keeps UTC, so it's an hour off), trimmed and written with
+# chronyc and logged; -s with the coefficients that run saved and with a
+# truncated rtcfile; tempcomp with the quadratic and with points, and its
+# warnings.
+
+. ./test.common
+
+test_start "RTC on local time and temperature compensation"
+
+# Keep the logs of run $1 (the next run overwrites them), and the rtcfile
+keep() {
+	local f
+	for f in tmp/log.[0-9] tmp/rtc; do
+		[ -f "$f" ] && cp "$f" "$f.run$1"
+	done
+	return 0
+}
+
+check_config_h 'FEAT_CMDMON 1' || test_skip
+check_config_h 'FEAT_RTC 1' || test_skip
+
+export TZ=CET-1CEST,M3.5.0,M10.5.0/3
+export CLKNETSIM_START_DATE=$(date -d 'Jul  1 00:00:00 UTC 2010' +'%s')
+export CLKNETSIM_RTC_OFFSET=-2.5
+
+printf '0.0 0 0.0\n0\nLOCAL\n' > tmp/adjtime
+
+limit=8000
+wander=0.0
+# Trim near the end, so the rtcfile the relock writes is what's left
+chronyc_start=7980
+chronyc_conf="rtcdata
+trimrtc
+writertc
+rtcdata"
+client_conf="
+hwclockfile tmp/adjtime
+driftfile tmp/drift
+rtcfile tmp/rtc
+logdir tmp
+log rtc"
+
+run_test || test_fail
+check_chronyd_exit || test_fail
+check_chronyc_output "^RTC ref time \(UTC\) : .*
+RTC is fast by     : +-7202\.[56][0-9]* seconds
+RTC gains time at  : .*
+200 OK
+200 OK
+RTC ref time" || test_fail
+keep 1
+
+# Start with -s from the saved coefficients, the RTC where the trim left it (on
+# CEST, about half a second slow)
+export CLKNETSIM_START_DATE=$(date -d 'Jul  3 00:00:00 UTC 2010' +'%s')
+export CLKNETSIM_RTC_OFFSET=7199.6
+touch -d 'Jul  1 00:00:00 UTC 2010' tmp/drift
+time_offset=3
+client_chronyd_options="-s"
+chronyc_conf="rtcdata"
+
+run_test || test_fail
+check_chronyd_exit || test_fail
+keep 2
+
+# A truncated rtcfile (the drift file the last run wrote has the real time)
+echo "1 1278000000" > tmp/rtc
+touch -d 'Jul  1 00:00:00 UTC 2010' tmp/drift
+time_offset=0.9
+
+run_test || test_fail
+check_chronyd_exit || test_fail
+check_chronyc_output "^RTC ref time \(UTC\) : Sat Jul 03 0.*
+Number of samples  : [0-9]+
+Number of runs     : [0-9]+
+Sample span period : [ 0-9]+
+RTC is fast by     :    [ -]0\.[0-9]{6} seconds" || test_fail
+keep 3
+
+# Automatic trimming of an RTC 1.5 seconds fast with a threshold of 1 second
+export CLKNETSIM_RTC_OFFSET=7201.0
+client_chronyd_options=""
+chronyc_conf=""
+client_conf+="
+rtcautotrim 1"
+
+run_test || test_fail
+check_chronyd_exit || test_fail
+keep 4
+
+unset TZ
+time_offset=0.1
+client_chronyd_options=""
+chronyc_conf=""
+limit=3000
+
+# Temperature compensation from the quadratic, and its log
+echo 25.5 > tmp/temp
+client_conf="
+logdir tmp
+log tempcomp tracking
+tempcomp tmp/temp 30 20.0 0.5 0.1 0.01"
+
+run_test || test_fail
+check_chronyd_exit || test_fail
+
+# From points, extrapolated above the last one
+printf '10.0 -1.0\n20.0 0.5\n30.0 1.5\n' > tmp/points
+echo 34.0 > tmp/temp
+client_conf="
+logdir tmp
+log tempcomp
+tempcomp tmp/temp 40 tmp/points"
+
+run_test || test_fail
+check_chronyd_exit || test_fail
+
+# Over the sanity limit, and an unreadable sensor
+echo 400.0 > tmp/temp
+run_test || test_fail
+check_chronyd_exit || test_fail
+
+client_conf="
+tempcomp tmp/nosensor 100 20.0 0.0 0.0 0.0"
+run_test || test_fail
+check_chronyd_exit || test_fail
+
+test_pass

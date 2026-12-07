@@ -827,8 +827,21 @@ fn handle_smoothtime(request: &CmdRequest, reply: &mut CmdReply) {
 }
 
 fn handle_rtcreport(reply: &mut CmdReply) {
-    // RTC_GetReport() fails without a driver
-    status(reply, STT_NORTC);
+    let Some(report) = rtc::get_report() else {
+        status(reply, STT_NORTC);
+        return;
+    };
+
+    reply.reply = RPY_RTC.to_be();
+    reply.set(&RpyRtc {
+        ref_time: util::timespec_host_to_network(&report.ref_time),
+        n_samples: (report.n_samples as u16).to_be(),
+        n_runs: (report.n_runs as u16).to_be(),
+        span_seconds: (report.span_seconds as u32).to_be(),
+        rtc_seconds_fast: fl(report.rtc_seconds_fast),
+        rtc_gain_rate_ppm: fl(report.rtc_gain_rate_ppm),
+        eor: 0,
+    });
 }
 
 fn handle_trimrtc(reply: &mut CmdReply) {

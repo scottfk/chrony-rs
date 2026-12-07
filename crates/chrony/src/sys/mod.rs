@@ -8,6 +8,7 @@ use std::ffi::{CStr, CString, c_char, c_double, c_int, c_long, c_uint, c_ulong, 
 
 pub mod linux_ts;
 pub mod nettle;
+pub mod rtc;
 
 pub use libc::{gid_t, mode_t, uid_t};
 
@@ -151,6 +152,33 @@ impl File {
         (n, (a, b))
     }
 
+    /// `fscanf(f, "%d%lf%lf%lf", ...)`: the number of conversions and the values
+    /// (those not converted keep theirs).
+    pub fn scan_int_double3(self, v: (c_int, f64, f64, f64)) -> (c_int, (c_int, f64, f64, f64)) {
+        let (mut a, mut b, mut c, mut d) = v;
+        // SAFETY: the format takes an int and three double pointers; self is a live
+        // stream.
+        let n = unsafe {
+            libc::fscanf(
+                self.0,
+                c"%d%lf%lf%lf".as_ptr(),
+                &mut a as *mut c_int,
+                &mut b as *mut f64,
+                &mut c as *mut f64,
+                &mut d as *mut f64,
+            )
+        };
+        (n, (a, b, c, d))
+    }
+
+    /// `fscanf(f, "%lf", ...)`.
+    pub fn scan_double(self) -> Option<f64> {
+        let mut a: f64 = 0.0;
+        // SAFETY: the format takes a double pointer; self is a live stream.
+        let n = unsafe { libc::fscanf(self.0, c"%lf".as_ptr(), &mut a as *mut f64) };
+        (n == 1).then_some(a)
+    }
+
     /// `fscanf(f, "%d", ...)`.
     pub fn scan_int(self) -> Option<c_int> {
         let mut a: c_int = 0;
@@ -274,6 +302,7 @@ pub struct Stat {
     pub mode: mode_t,
     pub uid: uid_t,
     pub gid: gid_t,
+    pub mtime: i64,
 }
 
 impl Stat {
@@ -295,7 +324,7 @@ pub fn stat(path: &[u8]) -> Result<Stat, c_int> {
     if unsafe { libc::stat(p.as_ptr(), &mut st) } < 0 {
         return Err(errno());
     }
-    Ok(Stat { mode: st.st_mode, uid: st.st_uid, gid: st.st_gid })
+    Ok(Stat { mode: st.st_mode, uid: st.st_uid, gid: st.st_gid, mtime: st.st_mtime })
 }
 
 /// `fcntl(fd, F_GETFD)`.
@@ -1086,6 +1115,51 @@ impl Tm {
         self.0.tm_hour = h;
         self.0.tm_min = m;
         self.0.tm_sec = s;
+    }
+    /// An all-zero `struct tm`.
+    pub fn zeroed() -> Tm {
+        // SAFETY: an all-zero struct tm is valid (a null tm_zone included).
+        Tm(unsafe { std::mem::zeroed() })
+    }
+    /// The fields `struct rtc_time` shares, in its order.
+    pub fn to_rtc(&self) -> rtc::RtcTime {
+        let t = &self.0;
+        rtc::RtcTime {
+            tm_sec: t.tm_sec,
+            tm_min: t.tm_min,
+            tm_hour: t.tm_hour,
+            tm_mday: t.tm_mday,
+            tm_mon: t.tm_mon,
+            tm_year: t.tm_year,
+            tm_wday: t.tm_wday,
+            tm_yday: t.tm_yday,
+            tm_isdst: t.tm_isdst,
+        }
+    }
+    /// Sets the date and time of day from an RTC reading.
+    pub fn set_date_time(&mut self, r: &rtc::RtcTime) {
+        let t = &mut self.0;
+        t.tm_sec = r.tm_sec;
+        t.tm_min = r.tm_min;
+        t.tm_hour = r.tm_hour;
+        t.tm_mday = r.tm_mday;
+        t.tm_mon = r.tm_mon;
+        t.tm_year = r.tm_year;
+    }
+    pub fn set_isdst(&mut self, isdst: c_int) {
+        self.0.tm_isdst = isdst;
+    }
+}
+
+/// `localtime(&t)`, copied.
+pub fn localtime(t: i64) -> Option<Tm> {
+    // SAFETY: localtime returns null or its static struct, copied at once.
+    let p = unsafe { libc::localtime(&t) };
+    if p.is_null() {
+        None
+    } else {
+        // SAFETY: p is valid.
+        Some(Tm(unsafe { *p }))
     }
 }
 
