@@ -666,8 +666,10 @@ impl SourceStats {
         (freq - skew, freq + skew)
     }
 
-    /// `SST_GetSelectionData()`.
-    pub fn get_selection_data(&self, now: &Timespec) -> Option<SelectionData> {
+    /// `SST_GetSelectionData()`: the data (`None` without samples, when C writes
+    /// nothing) and whether the source is selectable, as C writes the data before
+    /// checking the regression.
+    pub fn get_selection_data(&self, now: &Timespec) -> Option<(SelectionData, bool)> {
         if self.n_samples == 0 {
             return None;
         }
@@ -675,23 +677,29 @@ impl SourceStats {
         let i = self.runsbuf_index(self.best_single_sample);
         let j = self.buf_index(self.best_single_sample);
 
-        let mut std_dev = self.std_dev;
-
         let sample_elapsed = util::diff_timespecs_to_double(now, &self.sample_times[i]).abs();
         let offset = self.offsets[i] + sample_elapsed * self.estimated_frequency;
         let root_distance = 0.5 * self.root_delays[j] + self.root_dispersions[j] + sample_elapsed * self.skew;
 
-        let first_sample_ago = util::diff_timespecs_to_double(now, &self.sample_times[self.runsbuf_index(0)]);
-        let last_sample_ago =
-            util::diff_timespecs_to_double(now, &self.sample_times[self.runsbuf_index(self.n_samples - 1)]);
+        let mut data = SelectionData {
+            offset_lo_limit: offset - root_distance,
+            offset_hi_limit: offset + root_distance,
+            root_distance,
+            std_dev: self.std_dev,
+            first_sample_ago: util::diff_timespecs_to_double(now, &self.sample_times[self.runsbuf_index(0)]),
+            last_sample_ago: util::diff_timespecs_to_double(
+                now,
+                &self.sample_times[self.runsbuf_index(self.n_samples - 1)],
+            ),
+        };
 
         // If maxsamples is too small to have a successful regression, enable the
         // selection as a special case for a fast update/print-once reference mode
         if !self.regression_ok && self.n_samples < MIN_SAMPLES_FOR_REGRESS as i32 && self.n_samples == self.max_samples
         {
-            std_dev = conf::with(|c| c.max_jitter);
+            data.std_dev = conf::with(|c| c.max_jitter);
         } else if !self.regression_ok {
-            return None;
+            return Some((data, false));
         }
 
         debug_log!(
@@ -702,21 +710,14 @@ impl SourceStats {
             " dist=",
             f(c"%f", root_distance),
             " sd=",
-            f(c"%f", std_dev),
+            f(c"%f", data.std_dev),
             " first_ago=",
-            f(c"%f", first_sample_ago),
+            f(c"%f", data.first_sample_ago),
             " last_ago=",
-            f(c"%f", last_sample_ago)
+            f(c"%f", data.last_sample_ago)
         );
 
-        Some(SelectionData {
-            offset_lo_limit: offset - root_distance,
-            offset_hi_limit: offset + root_distance,
-            root_distance,
-            std_dev,
-            first_sample_ago,
-            last_sample_ago,
-        })
+        Some((data, true))
     }
 
     /// `SST_GetTrackingData()`.

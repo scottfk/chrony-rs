@@ -1462,10 +1462,13 @@ probe_stats(const char *seed, const char *count)
     UTI_AddDoubleToTimespec(&t, xs_double() * 100.0, &now);
     switch (xs_next() % 9) {
       case 0: {
+        /* The data is written also when the source isn't selectable, except
+           without samples */
         double lo, hi, dist, sd, first, last;
         r = SST_GetSelectionData(st, &now, &lo, &hi, &dist, &sd, &first, &last);
-        if (r)
-          printf("  sel %.17g %.17g %.17g %.17g %.17g %.17g\n", lo, hi, dist, sd, first, last);
+        if (SST_Samples(st) > 0)
+          printf("  sel %d %.17g %.17g %.17g %.17g %.17g %.17g\n", r, lo, hi, dist, sd, first,
+                 last);
         else
           printf("  sel none\n");
         break;

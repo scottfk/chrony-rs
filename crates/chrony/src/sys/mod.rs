@@ -123,6 +123,13 @@ impl File {
         Some(buf)
     }
 
+    /// `fgets(buf, buf.len(), f)` into the caller's buffer, which keeps what fgets()
+    /// didn't overwrite: whether a line was read.
+    pub fn gets_into(self, buf: &mut [u8]) -> bool {
+        // SAFETY: buf is valid for buf.len() bytes; self is a live stream.
+        !unsafe { libc::fgets(buf.as_mut_ptr().cast(), buf.len() as c_int, self.0) }.is_null()
+    }
+
     /// `fread(buf, 1, len, f)`: the number of bytes read.
     pub fn read(self, buf: &mut [u8]) -> usize {
         // SAFETY: buf is valid for buf.len() bytes; self is a live stream.
@@ -591,6 +598,15 @@ pub fn scan_double_n(s: &[u8]) -> Option<(f64, usize)> {
     // SAFETY: the format matches the pointers; c is a valid C string.
     let r = unsafe { isoc23_sscanf(c.as_ptr(), c"%lf%n".as_ptr(), &mut v, &mut n) };
     (r == 1).then_some((v, n as usize))
+}
+
+/// `sscanf(s, "%d %o %d %d %d", ...) == 5` (sources.c's dump file header).
+pub fn scan_src_dump_header(s: &[u8]) -> Option<(c_int, c_uint, c_int, c_int, c_int)> {
+    let c = cstring(s);
+    let (mut a, mut b, mut d, mut e, mut f): (c_int, c_uint, c_int, c_int, c_int) = (0, 0, 0, 0, 0);
+    // SAFETY: the format matches the pointers; c is a valid C string.
+    let r = unsafe { isoc23_sscanf(c.as_ptr(), c"%d %o %d %d %d".as_ptr(), &mut a, &mut b, &mut d, &mut e, &mut f) };
+    (r == 5).then_some((a, b, d, e, f))
 }
 
 /// `sscanf(s, "%u%n", &v, &n)` (`SCNu32`).

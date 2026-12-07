@@ -43,7 +43,8 @@ and so it does to a scripted node's hostile packets, MACs, extension fields and 
 commands. Configuring sources, refclocks, the RTC driver, `tempcomp` or an NTS server
 still exits with a "not supported yet" message until its phase. Phase 4 (sources and
 the client side) is in progress: `sourcestats.c` and `samplefilt.c` are ported and
-checked against C's on generated sample streams. The plan and its status live in the [roadmap](#roadmap)
+checked against C's on generated sample streams, and `sources.c` (selection,
+combining, reachability, dump files) is ported. The plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
@@ -151,7 +152,8 @@ Three tiers, each running the C reference and the port side by side:
    selection and combining, source states; the scenarios run with every node Rust's
    (each node whose configuration needs a later phase stays C's). Done so far:
    `sourcestats.c` and `samplefilt.c`, compared with C's through the probes on
-   generated sample streams (`probe stats`).
+   generated sample streams (`probe stats`); `sources.c`, which the scenarios test
+   once NTP sources run.
 5. **Clock:** steps, `makestep`, leap seconds, temperature compensation, `rtcsync` and
    the RTC driver, drift file, statistics logs; `cmdmon.c` complete.
 6. **Refclocks and hardware timestamping:** SHM, SOCK, PHC and RTC refclocks (PPS is off

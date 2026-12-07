@@ -19,6 +19,23 @@ fn find_slot(ip_addr: &IpAddr) -> Option<usize> {
     None
 }
 
+/// `NSR_HandleBadSource()`: try to replace a source (none is found).
+pub fn handle_bad_source(address: &IpAddr) {
+    find_slot(address);
+}
+
+/// `NSR_GetLocalRefid()`: the local reference ID of the source (0: not found).
+pub fn get_local_refid(address: &IpAddr) -> u32 {
+    find_slot(address);
+    0
+}
+
+/// `NSR_GetName()`: the name of the source (`None`: not found).
+pub fn get_name(address: &IpAddr) -> Option<Vec<u8>> {
+    find_slot(address);
+    None
+}
+
 /// The mode of a packet (`NTP_LVM_TO_MODE()`), if it has a byte.
 fn packet_mode(message: &[u8]) -> i32 {
     message.first().map_or(0, |&lvm| ntp::lvm_to_mode(lvm))

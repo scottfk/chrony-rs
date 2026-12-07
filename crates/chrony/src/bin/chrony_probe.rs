@@ -1739,8 +1739,10 @@ fn probe_stats(seed: &[u8], count: &[u8]) -> i32 {
         let now = util::add_double_to_timespec(&t, r.double() * 100.0);
         match r.next() % 9 {
             0 => match st.get_selection_data(&now) {
-                Some(d) => out(msg!(
+                Some((d, ok)) => out(msg!(
                     "  sel ",
+                    ok as i32,
+                    " ",
                     g(d.offset_lo_limit),
                     " ",
                     g(d.offset_hi_limit),
