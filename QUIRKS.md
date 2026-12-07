@@ -47,6 +47,13 @@ means it's surprising and user-visible; **low** means it's cosmetic or hard to h
   pruned. A source with `maxsamples 1` or `2` always fails the regression and is always
   pruned, so its best sample (used for its root distance in the selection) is picked
   with the ages of older, already dropped samples.
+- **A truncated `rtcfile` can count as valid coefficients** (low; `rtc_linux.c`,
+  `read_coefs_from_file()`). The file (validity, reference time, offset, rate) is read
+  with one `fscanf("%d%lf%lf%lf")`, which stores each field it converts before the
+  first that fails, and only the reference time is copied when all four convert. A
+  file holding `1` and up to three fields logs "Could not read coefficients" but keeps
+  the validity flag, so `-s` and the trim at start apply the offset read (or zero) at
+  a rate of zero.
 
 ## Where the port differs
 

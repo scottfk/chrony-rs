@@ -1,6 +1,6 @@
 //! chrony's own simulation scenarios (the reference's `test/simulation`), run under
 //! clknetsim with every node C's `chronyd` and then with every node Rust's that
-//! doesn't need a later phase (refclocks, the RTC driver, `tempcomp`, NTS). `chronyc`
+//! doesn't need a later phase (refclocks, NTS). `chronyc`
 //! is C's in both runs, so anything a Rust node does differently shows in its own
 //! logs and packets and in what the other nodes measure.
 //!
@@ -196,8 +196,8 @@ fn match_at(pat: &[u8], s: &[u8]) -> bool {
     true
 }
 
-/// The scenarios whose nodes all need a later phase (refclocks, the RTC,
-/// temperature compensation, NTS), so they run only C's chronyd.
+/// The scenarios whose nodes all need a later phase (refclocks, NTS), so they
+/// run only C's chronyd.
 const C_ONLY: &[&str] = &["124-tai"];
 
 /// What a scenario run left.

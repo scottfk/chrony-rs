@@ -32,7 +32,7 @@ network-facing C on hydra after the kernel, and the reason for this port.
 
 ## Status
 
-Phases 1 to 4 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
+Phases 1 to 5 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
 parser, the keys file, logging and the support modules, with `chronyd -p` (print the
 configuration). Phase 2 (`chronyc`, 2026-12-06) is complete, every command and report,
 checked against C's `chronyc` through a scripted stand-in for the daemon's command
@@ -43,11 +43,12 @@ and so it does to a scripted node's hostile packets, MACs, extension fields and 
 commands. Phase 4 (sources and the client side, 2026-12-07): `chronyd` polls servers
 and peers, resolves names, manages pools, filters, selects and combines sources, and
 answers `chronyc`'s source requests. Every simulation scenario runs each node with
-Rust's `chronyd` unless its configuration needs a later phase (908 of 945 node runs),
-and all 68 upstream scenarios that run in hydra's build, and the 7 scripted ones, come
-out the same as with C's. Configuring refclocks, the RTC driver,
-`tempcomp`, NTS sources or an NTS server still exits with a "not supported yet" message
-until its phase. The plan and its status live in the [roadmap](#roadmap)
+Rust's `chronyd` unless its configuration needs a later phase, and all 68 upstream
+scenarios that run in hydra's build, and the scripted ones, come out the same as with
+C's. Phase 5 (the clock, 2026-12-07) added the RTC driver (`rtcfile`, `-s`, trimming)
+and temperature compensation, so 927 of 961 node runs are now Rust's. Configuring
+refclocks, NTS sources or an NTS server still exits with a "not supported yet"
+message until its phase. The plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
 The reference is the `chrony-4.9` release tarball with the ebuild's `src_prepare`: two
@@ -166,8 +167,23 @@ Three tiers, each running the C reference and the port side by side:
    interleaved response, a delay exactly at a `maxdelayquant` step, a send failure
    during an online burst, or a selected source before the others in the source
    table.
-5. **Clock:** steps, `makestep`, leap seconds, temperature compensation, `rtcsync` and
-   the RTC driver, drift file, statistics logs; `cmdmon.c` complete.
+5. **Clock** (*done*, 2026-12-07): `rtc.c` and the Linux RTC driver `rtc_linux.c`
+   (the RTC's drift tracked from its update interrupts, the `rtcfile`, `-s` with the
+   drift file's time as a floor, `rtcautotrim`, `trimrtc`, `writertc`, `rtcdata`, an
+   RTC on local time through `hwclockfile`) and `tempcomp.c` (the quadratic and point
+   forms, the sanity limit, the log). Steps, `makestep`, leap seconds, `rtcsync`, the
+   drift file and the statistics logs came with phases 3 and 4 and run in the
+   scenarios' Rust clients. `145-rtc` now runs Rust's nodes only, and a new scenario,
+   `tests/sim/908-rtc-tempcomp`, adds an RTC on local time in a zone with daylight
+   saving time (trimmed, relocked and written with `chronyc`, then `-s` from the saved
+   and from a truncated `rtcfile`) and temperature compensation in both forms with its
+   warnings. `cmdmon.c` is complete but for the refclock requests of phase 6. The
+   real clock and RTC on a kernel (rather than clknetsim's) are checked in phase 8's
+   VM rehearsal. A mutation check (32 deliberate bugs in the RTC driver, `tempcomp`
+   and `rtcdata`) catches 26. The other 6 change nothing observable: a reference time
+   that only counts times a rate that wasn't read, interpolation at exactly a point
+   (where the segments meet), a correction far below the logged precision, an RTC read
+   straddling a second (clknetsim's never do), and two one-second boundaries.
 6. **Refclocks and hardware timestamping:** SHM, SOCK, PHC and RTC refclocks (PPS is off
    in hydra's build), `hwtimestamp`.
 7. **NTS, privileges and hostile input:** NTS-KE client and server over GnuTLS,
