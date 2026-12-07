@@ -160,14 +160,14 @@ send
 wait 1
 new 23
 org last-rx
-rx now
+rx recv-time
 tx now
 mac 1 MD5 $K1
 send
 wait 1
 new 23
 org last-rx
-rx now
+rx recv-time
 tx now
 mac 1 MD5 $K1
 send

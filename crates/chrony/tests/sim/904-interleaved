@@ -19,18 +19,18 @@ send
 wait 2
 new 23
 org last-rx
-rx now
+rx recv-time
 tx now
 send
 wait 2
 new 23
 org last-rx
-rx now
+rx recv-time
 tx now
 send
 echo the same origin again (its timestamps are used up)
 wait 2
-rx now
+rx recv-time
 tx now
 send
 echo an origin from two responses before
@@ -40,13 +40,13 @@ send
 wait 1
 new 23
 org last-rx
-rx now
+rx recv-time
 tx now
 send
 wait 1
 new 23
 org last-tx
-rx now
+rx recv-time
 tx now
 send
 echo receive equal to transmit
@@ -62,7 +62,7 @@ send
 echo an origin with the low bit that the server never sent
 new 23
 org 0123456789abcdef
-rx now
+rx recv-time
 tx now
 send
 echo interleaved in v3
@@ -72,7 +72,13 @@ send
 wait 1
 new 1b
 org last-rx
-rx now
+rx recv-time
+tx now
+send
+wait 1
+new 1b
+org last-rx
+rx recv-time
 tx now
 send
 echo interleaved in symmetric mode
@@ -82,7 +88,7 @@ send
 wait 1
 new 21
 org last-rx
-rx now
+rx recv-time
 tx now
 send
 echo many clients' worth of timestamps
@@ -91,7 +97,7 @@ tx now
 send 40 0.5
 new 23
 org last-rx
-rx now
+rx recv-time
 tx now
 send
 "

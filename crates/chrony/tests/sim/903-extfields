@@ -88,6 +88,12 @@ new 23
 tx now
 raw 20000040000000000000000000000000
 send
+echo a field of 12 bytes, then one of 28
+new 23
+tx now
+ef 2000 0000000000000000
+ef 2001 000000000000000000000000000000000000000000000000
+send
 echo network correction: proper, short, long, nonzero
 new 23
 tx now
@@ -137,7 +143,7 @@ send
 wait 1
 new 23
 org last-rx
-rx now
+rx recv-time
 tx now
 ef f323 ${MAGIC}0000000000000000000000000000000000000000
 send

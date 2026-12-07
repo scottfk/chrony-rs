@@ -1,5 +1,6 @@
 /*
  * 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+ * 20261207 - Added the recv-time timestamp for interleaved requests - Claude - scottfk
  *
  * ntp-script: a clknetsim node that sends the NTP and command packets of a
  * script to a server and prints every response, for the hostile-packet
@@ -18,7 +19,8 @@
  *   new LVM [STRATUM POLL PRECISION]
  *                           start a 48-byte NTP header with these bytes
  *   org|rx|tx TS            set a timestamp: zero, now, last-org, last-rx,
- *                           last-tx (fields of the last response) or 16 hex digits
+ *                           last-tx (fields of the last response), recv-time
+ *                           (when the last response arrived) or 16 hex digits
  *   ef TYPE BODYHEX         append an extension field (length from the body)
  *   raw HEX                 append bytes
  *   trunc N                 cut the packet to N bytes
@@ -55,6 +57,7 @@ static unsigned char packet[MAX_PACKET];
 static int packet_len;
 static unsigned char response[MAX_PACKET];
 static int response_len;
+static struct timespec response_time;
 static int sock_fd = -1;
 static struct sockaddr_in dest;
 static double timeout = 1.0;
@@ -137,8 +140,11 @@ set_ts(int offset, const char *spec)
 
   if (!strcmp(spec, "zero")) {
     memset(packet + offset, 0, 8);
-  } else if (!strcmp(spec, "now")) {
-    clock_gettime(CLOCK_REALTIME, &now);
+  } else if (!strcmp(spec, "now") || !strcmp(spec, "recv-time")) {
+    if (spec[0] == 'n')
+      clock_gettime(CLOCK_REALTIME, &now);
+    else
+      now = response_time;
     hi = htonl((uint32_t)(now.tv_sec + JAN_1970));
     lo = htonl((uint32_t)(now.tv_nsec * 4.294967296));
     memcpy(packet + offset, &hi, 4);
@@ -247,6 +253,7 @@ send_packet(int count, double interval)
     if (r < 0)
       die("recvfrom() failed", strerror(errno));
     response_len = r;
+    clock_gettime(CLOCK_REALTIME, &response_time);
     print_hex("recv", response, response_len);
   }
 }

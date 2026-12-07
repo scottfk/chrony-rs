@@ -40,7 +40,7 @@ tx now
 send
 new 23
 org last-rx
-rx now
+rx recv-time
 tx now
 send 10 1
 echo poll -3 and 10
