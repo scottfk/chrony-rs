@@ -61,9 +61,11 @@ services, tmpfiles and logrotate files) and installs chrony-rs's `chronyd` and `
 over C's. It pins hydra's USE flags, which are Gentoo's defaults. It was rehearsed on the test VM: C 4.9, then
 chrony-rs, then back to C from a `quickpkg` binary package, all with hydra's
 configuration (four pool servers, `rtcsync`, `-u ntp -F 2` through the init script).
-Installing it on hydra is the owner's call: add `=net-misc/chrony-4.9_p9999 **` to
-`package.accept_keywords` and keep Gentoo's builds out with a `package.mask` of
-`net-misc/chrony::gentoo`. The ebuild's header says how to go back to C. The
+Since 2026-12-08, hydra runs it: `=net-misc/chrony-4.9_p9999 **` in
+`package.accept_keywords` and Gentoo's builds kept out with a `package.mask` of
+`net-misc/chrony::gentoo`. The Rust `chronyd` runs from the default runlevel as
+`-u ntp -F 2` with the seccomp filter loaded, and it synchronizes to the pool (stratum 2,
+about 0.1 ms from NTP time). The ebuild's header says how to go back to C. The
 plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
@@ -272,7 +274,7 @@ Three tiers, each running the C reference and the port side by side:
    cookie time from the future (clamped to the run's own time), privops' `errno`
    after a failed resolution, and which filter denies a call no process makes and
    with which signal.
-8. **Packaging (done, 2026-12-07):** a Gentoo ebuild that installs the two Rust
+8. **Packaging (done, 2026-12-07; on hydra since 2026-12-08):** a Gentoo ebuild that installs the two Rust
    programs over C's, and a rehearsal on the test VM. hydra runs `chronyd` as
    `-u ntp -F 2`; the VM ran it the same way.
    [tools/vm-chronycheck.sh](tools/vm-chronycheck.sh) records:
