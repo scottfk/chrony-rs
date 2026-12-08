@@ -32,7 +32,7 @@ network-facing C on hydra after the kernel, and the reason for this port.
 
 ## Status
 
-Phases 1 to 7 of 8 are done. Phase 1 (groundwork, 2026-12-06) ported the configuration
+All eight phases are done, and the port is packaged for Gentoo (2026-12-07). Phase 1 (groundwork, 2026-12-06) ported the configuration
 parser, the keys file, logging and the support modules, with `chronyd -p` (print the
 configuration). Phase 2 (`chronyc`, 2026-12-06) is complete, every command and report,
 checked against C's `chronyc` through a scripted stand-in for the daemon's command
@@ -53,7 +53,17 @@ runs), all the same as C's. Phase 7 (NTS, privileges and hostile input, 2026-12-
 added NTS (NTS-KE over GnuTLS, cookies, AES-SIV and the NTS extension fields, client and
 server, with the NTS-KE helper processes), privops and the seccomp filter: with it every
 upstream scenario runs, `139-nts` included, and comes out the same as C's, and a Rust
-server or client works with a C one over a real network, under every filter level. The
+server or client works with a C one over a real network, under every filter level.
+Phase 8 (packaging, 2026-12-07):
+[`contrib/gentoo/net-misc/chrony/chrony-4.9_p9999.ebuild`](contrib/gentoo/net-misc/chrony/chrony-4.9_p9999.ebuild)
+builds net-misc/chrony-4.9 as Gentoo does (man pages, configuration, OpenRC and systemd
+services, tmpfiles and logrotate files) and installs chrony-rs's `chronyd` and `chronyc`
+over C's. It pins hydra's USE flags, which are Gentoo's defaults. It was rehearsed on the test VM: C 4.9, then
+chrony-rs, then back to C from a `quickpkg` binary package, all with hydra's
+configuration (four pool servers, `rtcsync`, `-u ntp -F 2` through the init script).
+Installing it on hydra is the owner's call: add `=net-misc/chrony-4.9_p9999 **` to
+`package.accept_keywords` and pin it with a `package.mask` of
+`>net-misc/chrony-4.9_p9999`. The ebuild's header says how to go back to C. The
 plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
@@ -94,8 +104,8 @@ daemon's modules:
 | `crates/chrony/src/` | one module per upstream file (`conf`, `ntp_core`, `sources`, `regress`...) |
 | `crates/chrony/src/sys/` | every call into C: `adjtimex`, sockets and timestamping, the RTC and PHC ioctls, libcap, libseccomp, GnuTLS, Nettle, libedit |
 | `crates/chrony/tests/` | differential tests and the harness |
-| `contrib/gentoo/` | packaging |
-| `tools/` | the reference and clknetsim builds |
+| `contrib/gentoo/` | the ebuild, `net-misc/chrony-4.9_p9999` |
+| `tools/` | the reference and clknetsim builds, the VM rehearsal's check |
 
 ## Testing
 
@@ -120,7 +130,9 @@ Three tiers, each running the C reference and the port side by side:
   and Rust's daemons over a real loopback with NTS-KE helpers, privops and the filter
   levels, is checked to work (`tests/nts_interop.rs`).
 - **Root on a test VM:** steering the real clock, the RTC, the privilege drop to `ntp`
-  with capabilities, and the seccomp filter levels.
+  with capabilities, and the seccomp filter levels; and the packaging rehearsal, which
+  runs the installed package as an OpenRC service with hydra's configuration
+  (`tools/vm-chronycheck.sh`).
 
 ## Roadmap
 
@@ -260,8 +272,25 @@ Three tiers, each running the C reference and the port side by side:
    cookie time from the future (clamped to the run's own time), privops' `errno`
    after a failed resolution, and which filter denies a call no process makes and
    with which signal.
-8. **Packaging:** a Gentoo ebuild that installs the two Rust programs over C's, a
-   rehearsal on the test VM, then hydra (where `chronyd` runs as `-u ntp -F 2`).
+8. **Packaging (done, 2026-12-07):** a Gentoo ebuild that installs the two Rust
+   programs over C's, and a rehearsal on the test VM. hydra runs `chronyd` as
+   `-u ntp -F 2`; the VM ran it the same way.
+   [tools/vm-chronycheck.sh](tools/vm-chronycheck.sh) records:
+   - the installed files and their modes, and `chronyd -p`
+   - the service started, restarted and stopped through OpenRC
+   - the daemon's user, capabilities and seccomp filter, and its sockets and run directory
+   - synchronization with the pool
+   - the reports and 21 control commands as root over the socket
+   - `chronyc` as an unprivileged user over UDP (reports allowed, control commands "Not
+     authorised") and over the socket (refused)
+   - the drift file and the log
+
+   It ran on C, on chrony-rs (twice, the second time with a reboot after it, after which
+   the Rust `chronyd` came up from the default runlevel and synced), and on C again after
+   the rollback. Each run differs from the others in the same ways only: the network's
+   choices (selection order, the direction of the first step) and the frequency the
+   previous run left (`Initial frequency` is logged only when there's no drift file and
+   the kernel's frequency isn't zero).
 
 Not planned: other operating systems' `sys_*.c`, `ntp_signd` (Samba, off in hydra's
 build), the NSS and libtomcrypt hash back ends, and the PPS and SENSOR refclocks (PPS is
