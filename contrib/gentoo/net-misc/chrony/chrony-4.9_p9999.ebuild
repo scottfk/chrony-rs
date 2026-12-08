@@ -1,6 +1,7 @@
 # Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 # 20261207 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261208 - Pin by masking ::gentoo instead of a version - Claude - scottfk
 
 # net-misc/chrony 4.9 with its two programs, chronyd and chronyc, replaced by
 # chrony-rs's (a strict-compatibility Rust port, built live from git).
@@ -9,9 +10,9 @@
 # and systemd services, the tmpfiles entry and the logrotate file.  chrony-rs
 # ports one build, Gentoo's default USE flags (see REQUIRED_USE).  The known
 # differences from C are in /usr/share/doc/${PF}/chrony-rs/{QUIRKS,SECURITY}.md.
-# chrony-rs ports 4.9 only; pin it with a package.mask of
-# >net-misc/chrony-4.9_p9999.  To go back to C: emerge -1 =net-misc/chrony-4.9,
-# or from a binary package made with quickpkg: emerge -1K --getbinpkg=n
+# Keep Gentoo's builds out with a package.mask of net-misc/chrony::gentoo.
+# To go back to C, remove that mask, then emerge -1 =net-misc/chrony-4.9, or
+# from a binary package made with quickpkg: emerge -1K --getbinpkg=n
 # =net-misc/chrony-4.9 (a quickpkg is unsigned: with
 # FEATURES=binpkg-request-signature, add FEATURES=-binpkg-request-signature for
 # this emerge).
@@ -245,7 +246,8 @@ pkg_postinst() {
 
 	elog "chronyd and chronyc are now chrony-rs's. Their known differences"
 	elog "from C are in ${EROOT}/usr/share/doc/${PF}/chrony-rs/{QUIRKS,SECURITY}.md*."
-	elog "To go back, emerge the C release: emerge -1 =net-misc/chrony-4.9"
+	elog "To go back, remove any package.mask of net-misc/chrony::gentoo and"
+	elog "emerge the C release: emerge -1 =net-misc/chrony-4.9"
 	elog "(or emerge -1K --getbinpkg=n =net-misc/chrony-4.9 from a quickpkg,"
 	elog "with FEATURES=-binpkg-request-signature if binary packages must be signed)."
 }

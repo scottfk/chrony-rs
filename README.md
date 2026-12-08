@@ -62,8 +62,8 @@ over C's. It pins hydra's USE flags, which are Gentoo's defaults. It was rehears
 chrony-rs, then back to C from a `quickpkg` binary package, all with hydra's
 configuration (four pool servers, `rtcsync`, `-u ntp -F 2` through the init script).
 Installing it on hydra is the owner's call: add `=net-misc/chrony-4.9_p9999 **` to
-`package.accept_keywords` and pin it with a `package.mask` of
-`>net-misc/chrony-4.9_p9999`. The ebuild's header says how to go back to C. The
+`package.accept_keywords` and keep Gentoo's builds out with a `package.mask` of
+`net-misc/chrony::gentoo`. The ebuild's header says how to go back to C. The
 plan and its status live in the [roadmap](#roadmap)
 below, which is updated as each step lands.
 
